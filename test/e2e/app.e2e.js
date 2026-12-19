@@ -25,13 +25,12 @@ test.beforeAll(async () => {
   // Scratch userData so tests never touch real profiles/prefs.
   scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ram-e2e-'));
   electronApp = await electron.launch({
-    args: [APP_ENTRY],
+    args: [APP_ENTRY, '--use-mock-keychain'],
     env: {
       ...process.env,
       NODE_ENV: 'test',
       RAM_USER_DATA: scratchDir,
-      // Disable WARP requirement so tests don't block
-      RAM_REQUIRE_WARP: '0'
+      RAM_REQUIRE_VPN: '0'
     }
   });
 
@@ -53,26 +52,21 @@ test('app window title is Ram Browser', async () => {
 });
 
 test('dashboard shows VPN status indicator', async () => {
-  const vpnDot = window.locator('#statusWarpDot, .warp-dot, [data-widget="vpn"]').first();
+  const vpnDot = window.locator('#statusRouteDot');
   await expect(vpnDot).toBeVisible({ timeout: 5000 });
 });
 
 test('dashboard has panic button', async () => {
-  const panicBtn = window.locator('#panicBtn, [data-panic], button.panic').first();
+  const panicBtn = window.locator('#btnPanic');
   await expect(panicBtn).toBeVisible({ timeout: 5000 });
 });
 
 // ── Tab management ───────────────────────────────────────────────────────────
 
 test('can open a new tab', async () => {
-  const newTabBtn = window.locator('#newTabBtn, .new-tab-btn, [data-action="new-tab"]').first();
-  if (await newTabBtn.isVisible()) {
-    const tabsBefore = await window.locator('.tab, .tab-item').count();
-    await newTabBtn.click();
-    await window.waitForTimeout(500);
-    const tabsAfter = await window.locator('.tab, .tab-item').count();
-    expect(tabsAfter).toBeGreaterThanOrEqual(tabsBefore);
-  }
+  const before = await window.locator('.tab').count();
+  await window.click('#tabBarNewBtn');
+  await expect(window.locator('.tab')).toHaveCount(before + 1);
 });
 
 // ── Profile switcher ─────────────────────────────────────────────────────────
@@ -95,14 +89,16 @@ test('vault controls are present in the shield panel', async () => {
 });
 
 test('screenshot shortcut is registered', async () => {
-  // Verify the app starts without error (screenshot module loads)
-  const hasWindow = electronApp.windows().length > 0;
-  expect(hasWindow).toBe(true);
+  const shortcut = await electronApp.evaluate(({ Menu }) => {
+    const privacy = Menu.getApplicationMenu().items.find(item => item.label === 'Privacy');
+    return privacy?.submenu.items.find(item => item.label === 'Screenshot Tool')?.accelerator;
+  });
+  expect(shortcut).toBe('CommandOrControl+Shift+S');
 });
 
 // ── Wipe engine ──────────────────────────────────────────────────────────────
 
 test('wipe countdown is displayed', async () => {
-  const wipeEl = window.locator('#statusWipe, .wipe-countdown, [data-wipe]').first();
+  const wipeEl = window.locator('#statusWipe');
   await expect(wipeEl).toBeVisible({ timeout: 5000 });
 });

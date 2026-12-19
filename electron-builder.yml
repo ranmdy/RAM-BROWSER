@@ -10,10 +10,11 @@ files:
   - "!test/**"
   - "!scripts/**"
 
-# Bundle into an asar archive, unpack native binaries + WARP
+# Bundle into an asar archive, unpack native binaries
 asar: true
+# Argon2 ships Node-API prebuilds for our targets.
+npmRebuild: false
 asarUnpack:
-  - "resources/warp/**"
   - "node_modules/**/*.node"
 
 # Output directory
@@ -73,6 +74,6 @@ linux:
 # ── Auto-updater (GitHub Releases) ────────────────────────────────────────────
 publish:
   provider: github
-  owner: rambrowser
-  repo: ram-browser
-  private: true
+  owner: ranmdy
+  repo: RAM-BROWSER
+  private: false

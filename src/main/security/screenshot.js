@@ -130,10 +130,7 @@ async function captureWindowFrame(targetWin) {
       thumbnailSize: { width, height }
     });
 
-    // Find our window by title
-    const winTitle = win.getTitle();
-    const source = sources.find((s) => s.name === winTitle || s.name.includes('Ram Browser'))
-      || sources.find((s) => s.id.includes('window'));
+    const source = sources.find(s => s.id === win.getMediaSourceId());
 
     if (!source) return null;
     return source.thumbnail.toDataURL();

@@ -108,3 +108,15 @@ test('clear removes the snapshot file', async () => {
   assert.equal(fs.existsSync(path.join(dir, 'tab-snapshot.enc')), false);
   assert.equal(await mgr.read(), null);
 });
+
+test('normal quit flushes the most recent queued snapshot and a wipe discards it',async()=>{
+  const snapshot = createSnapshotManager(dir, generateKey());
+  snapshot.write([{url:'https://first.example/'}]);
+  snapshot.write([{url:'https://last.example/'}]);
+  await snapshot.flush();
+  assert.equal((await snapshot.read()).tabs[0].url, 'https://last.example/');
+  snapshot.write([{url:'https://pending.example/'}]);
+  await snapshot.clear();
+  await snapshot.flush();
+  assert.equal(await snapshot.read(),null);
+});

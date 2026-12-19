@@ -1,3 +1,4 @@
+const { isIP } = require('node:net');
 const TRACKING_PARAMS = new Set([
   // Google / DoubleClick
   'fbclid',
@@ -81,7 +82,7 @@ function extractRedirectTarget(url) {
   return null;
 }
 
-function sanitiseUrl(rawUrl) {
+function sanitiseUrl(rawUrl, { strip = true, unwrap = true } = {}) {
   let url;
 
   try {
@@ -94,11 +95,12 @@ function sanitiseUrl(rawUrl) {
     return rawUrl;
   }
 
-  const redirectTarget = extractRedirectTarget(url);
+  const redirectTarget = unwrap && extractRedirectTarget(url);
   if (redirectTarget) {
-    return sanitiseUrl(redirectTarget);
+    return sanitiseUrl(redirectTarget,{strip,unwrap});
   }
 
+  if (!strip) return url.href;
   for (const key of [...url.searchParams.keys()]) {
     if (isTrackingParam(key)) {
       url.searchParams.delete(key);
@@ -128,17 +130,10 @@ function isLocalAddress(rawUrl) {
     return true;
   }
 
-  if (host.startsWith('127.')) return true;
-  if (host.startsWith('10.')) return true;
-  if (host.startsWith('192.168.')) return true;
-  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) return true;
-
-  const parts = host.split('.').map(Number);
-  if (parts.length === 4 && parts.every(Number.isInteger)) {
-    return parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31;
-  }
-
-  return false;
+  if (isIP(host) === 6) return /^(?:f[cd]|fe[89ab])/i.test(host);
+  if (isIP(host) !== 4) return false;
+  const [a,b] = host.split('.').map(Number);
+  return a === 127 || a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
 }
 
 module.exports = {

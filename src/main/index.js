@@ -1,15 +1,12 @@
 'use strict';
 
-const { app, BrowserWindow, WebContentsView, ipcMain, net, session, shell, globalShortcut, clipboard, protocol, Notification, Menu, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, net, session, globalShortcut, clipboard, Notification, Menu, dialog } = require('electron');
 const path = require('node:path');
-
-// ── shared ────────────────────────────────────────────────────────────────────
-const { sanitiseUrl, isLocalAddress } = require('../shared/link-sanitiser');
 
 // ── profiles ──────────────────────────────────────────────────────────────────
 const profileManager = require('./profiles/manager');
 const { verifyPin, setPin, setDecoyPin, deriveProfileKey } = require('./profiles/pin');
-const { createSnapshotManager } = require('./privacy/tab-snapshot');
+const { createSnapshotManager, clearSnapshotFiles } = require('./privacy/tab-snapshot');
 
 // ── privacy ───────────────────────────────────────────────────────────────────
 const { wipeEngine, formatCountdown } = require('./privacy/wipe-engine');
@@ -17,12 +14,21 @@ const { wipeEngine, formatCountdown } = require('./privacy/wipe-engine');
 // ── security ──────────────────────────────────────────────────────────────────
 const screenshotSecurity = require('./security/screenshot');
 const { stripDataUrlMetadata } = require('./security/exif-strip');
-const { warpSupervisor } = require('./security/warp-supervisor');
+const { createCyberGhost, probe } = require('./cyberghost');
+const { importCookies } = require('./privacy/cookie-import');
+const { routeStatus, evaluateRequest } = require('./privacy/request-policy');
+const { pathToFileURL } = require('node:url');
+const shellURL = pathToFileURL(path.join(__dirname, '../../phantom-browser-ui.html')).href;
 
 
 // ── containers ────────────────────────────────────────────────────────────────
-const CONTAINERS = ['default', 'work', 'social', 'finance', 'research'];
-const PARTITIONS = new Map(CONTAINERS.map((c) => [c, `ram-${c}`]));
+const { CONTAINERS, HOUR, validInterval, partitionsFor, policyFor } = require('./privacy/session-policy');
+const PARTITIONS = partitionsFor(null, false);
+let rememberSignIns = false;
+let savedWipeOnQuit = false;
+// Inactive profiles retain their own quit policy even after a profile switch.
+const pendingQuitWipes = new Set();
+let quitting = false;
 
 // ── env config ────────────────────────────────────────────────────────────────
 // Test hook: point userData at a scratch dir so e2e runs never touch the
@@ -30,7 +36,61 @@ const PARTITIONS = new Map(CONTAINERS.map((c) => [c, `ram-${c}`]));
 if (process.env.RAM_USER_DATA) app.setPath('userData', process.env.RAM_USER_DATA);
 
 let proxyUrl = process.env.RAM_PROXY_URL || process.env.PHANTOM_PROXY_URL || '';
-let requireWarp = process.env.RAM_REQUIRE_VPN === '1';
+const enforceProxy = process.env.RAM_REQUIRE_VPN === '1';
+let requireProxy = enforceProxy;
+let routingError = false;
+let changingRoute = false;
+let sessionEpoch = 0;
+let resetting = false;
+// Every container must have acknowledged the active route before it can
+// send traffic. This includes windows opened while a connection is changing.
+const appliedRoutes = new WeakMap();
+async function applySessionRoute(store, url) {
+  appliedRoutes.delete(store);
+  await store.setProxy(proxyConfig(url));
+  await store.closeAllConnections();
+  const expected = url ? 'HTTPS ' + new URL(url).host : 'DIRECT';
+  if (await store.resolveProxy(probe) !== expected) {
+    throw Error('Route mismatch');
+  }
+  appliedRoutes.set(store,url);
+}
+const ghost = createCyberGhost({
+  userData:app.getPath('userData'),
+  offline:process.env.NODE_ENV === 'test' && process.env.RAM_GHOST_LIVE !== '1',
+  notify(state) {
+    broadcast('cyberghost:state',state);
+    broadcast('network:status',networkStatus());
+  },
+  resolver:() => session.fromPartition('ram-cyberghost-resolver'),
+  closeConnections:() => Promise.all(managedSessions().map(s=>s.closeAllConnections())),
+  async applyRoute(url) {
+    const results = await Promise.allSettled(managedSessions().map(s => applySessionRoute(s,url)));
+    if (results.some(r=>r.status === 'rejected')) throw Error('Route unavailable');
+  }
+});
+
+// Privileged IPC belongs to the top frame of our own local UI only.
+function fromShell(event) {
+  const ws = winStateFor(event.sender);
+  return ws && ws.win.webContents === event.sender &&
+    event.senderFrame === event.sender.mainFrame && event.senderFrame.url === shellURL;
+}
+function handle(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!fromShell(event)) throw Error('Unauthorized window');
+    if (isScreenLocked && /^(?:pin:|profiles:(?:create|delete|update|set-|unlock-|get-)|tabs:restore|screenshot:|vpn:|tor:|vault:set-mode)/.test(channel)) {
+      return {ok:false,error:'Unlock the profile first'};
+    }
+    return handler(event,...args);
+  });
+}
+function listen(channel, handler) {
+  ipcMain.on(channel, (event,...args) => {
+    if (fromShell(event)) handler(event,...args);
+  });
+}
+
 
 // ── state ─────────────────────────────────────────────────────────────────────
 let mainWindow = null;
@@ -96,6 +156,7 @@ let activeProfileColor = '';
 let isScreenLocked = false; // true while PIN overlay is up
 let tabSnapshotManager = null;
 let wipeOnQuit = false;          // set by settings:wipe-on-quit IPC
+let trackerBlockEnabled = true;
 let linkSanitiserEnabled = true; // set by settings:link-sanitiser IPC
 let redirectBlockEnabled = true; // set by settings:redirect-block IPC
 let httpsOnlyEnabled = true;     // set by settings:https-only IPC
@@ -103,9 +164,6 @@ let autoLockOnSleep = true;      // set by settings:auto-lock IPC — PIN overla
 let reportResetOnWipe = true;    // set by settings:report-reset IPC — reset privacy counters on wipe
 let contentProtectionEnabled = true; // set by security:set-content-protection IPC — applies to ALL windows
 let profileSwitchInProgress = false; // guard against concurrent profile switches
-let warpStatusIntervalId = null; // reference for the periodic WARP status push
-let dnsProbeResult = null; // cached one-shot DNS leak probe result, replayed to new windows
-
 // Notification queue — stores {title, body} entries while screen is locked
 const notificationQueue = [];
 
@@ -127,16 +185,6 @@ function revokeVaultGrant(tabId) {
   for (const [origin, tabSet] of vaultGrantedOrigins) {
     tabSet.delete(tabId);
     if (tabSet.size === 0) vaultGrantedOrigins.delete(origin);
-  }
-}
-
-function hasVaultGrant(origin) {
-  if (!origin) return vaultMode !== 'locked';
-  try {
-    const o = new URL(origin).origin;
-    return vaultGrantedOrigins.has(o);
-  } catch {
-    return false;
   }
 }
 
@@ -163,169 +211,66 @@ function getPrivacyReport() {
   return { ...privacyReport };
 }
 
-// ── phantom:// custom protocol ─────────────────────────────────────────────────
-// Must be called before app.whenReady()
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'phantom',
-    privileges: {
-      standard: true,
-      secure: true,
-      supportFetchAPI: true,
-      corsEnabled: false
-    }
-  }
-]);
-
 // ── chromium flags ────────────────────────────────────────────────────────────
 app.setName('Ram Browser');
-app.commandLine.appendSwitch('enable-features', 'DnsOverHttps');
-app.commandLine.appendSwitch('dns-over-https-server', 'https://1.1.1.1/dns-query');
-app.commandLine.appendSwitch('disable-features', 'AutofillServerCommunication');
-// WebRTC leak protection: force all ICE candidates through the proxy, never expose real IP
-app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'default_public_interface_only');
-// Disable mDNS obfuscation so WebRTC doesn't generate .local candidates that bypass WARP
-app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
-// Fingerprint hardening: disable Battery Status API (used as fingerprint vector)
-app.commandLine.appendSwitch('disable-features', 'BatteryStatusManager');
-// Disable sensor APIs that can be used for fingerprinting
-app.commandLine.appendSwitch('disable-features', 'WebXR,GenericSensor');
+app.commandLine.appendSwitch('disable-features', 'AutofillServerCommunication,BatteryStatusManager,WebXR,GenericSensor');
+app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
 
-// ─────────────────────────────────────────────────────────────────────────────
-// WARP / proxy helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-function warpStatus() {
-  return {
-    connected: Boolean(proxyUrl),
-    enforced: requireWarp,
-    proxyUrl,
-    label: proxyUrl
-      ? `Proxy active: ${proxyUrl}`
-      : requireWarp
-        ? 'VPN required: network blocked until RAM_PROXY_URL is set'
-        : 'Development mode: WARP proxy not configured'
-  };
+function networkStatus() {
+  return routeStatus({ ghost, proxyUrl, requireProxy, enforceProxy, changingRoute, routingError });
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Session management
-// ─────────────────────────────────────────────────────────────────────────────
 
 function managedSessions() {
-  return [...PARTITIONS.values(), ...extraPartitions].map((partition) => session.fromPartition(partition));
+  return [...PARTITIONS.values(), ...extraPartitions].map(partition => session.fromPartition(partition));
 }
 
-// ── Tracker/ad block list ─────────────────────────────────────────────────────
-// Domains that are blocked at the network request level.
-// This is a curated baseline list of major trackers and ad networks.
-// Subdomains are matched: e.g. 'doubleclick.net' blocks 'ad.doubleclick.net'.
-const BLOCK_DOMAINS = new Set([
-  // Google advertising
-  'doubleclick.net', 'googleadservices.com', 'googlesyndication.com',
-  'googletagmanager.com', 'googletagservices.com', 'google-analytics.com',
-  'googleanalytics.com', 'adservice.google.com', 'pagead2.googlesyndication.com',
-  // Meta / Facebook
-  'facebook.com', 'connect.facebook.net', 'facebook.net',
-  // Analytics
-  'hotjar.com', 'fullstory.com', 'logrocket.com', 'clarity.ms',
-  'mixpanel.com', 'segment.com', 'segment.io', 'amplitude.com',
-  'heap.io', 'mouseflow.com', 'smartlook.com',
-  // Ad networks
-  'ads.twitter.com', 'static.ads-twitter.com',
-  'snap.licdn.com', 'px.ads.linkedin.com',
-  'criteo.com', 'criteo.net', 'outbrain.com', 'taboola.com',
-  'adsrvr.org', 'moatads.com', 'rubiconproject.com', 'pubmatic.com',
-  'openx.net', 'appnexus.com', 'adnxs.com', 'turn.com',
-  'doubleverify.com', 'rlcdn.com', 'casalemedia.com',
-  // Fingerprinting / tracking utilities
-  'fingerprintjs.com', 'cdn.jsdelivr.net/npm/fingerprintjs',
-  // Beacons / pixels
-  'bat.bing.com', 'sc-static.net', 'scorecardresearch.com',
-  'quantserve.com', 'chartbeat.com', 'parsely.com',
-]);
-
-let trackerBlockEnabled = true; // set by settings:tracker-block IPC
-
-// ── HTTPS-only upgrade tracking ───────────────────────────────────────────────
-// upgradedHosts: hosts whose http:// requests we rewrote to https://.
-// httpsExemptHosts: hosts whose upgrade failed at the TLS/connection layer —
-// they load over plain http from then on (session-scoped, not persisted).
-// Fallback only ever applies to hosts WE upgraded; explicit https:// URLs are
-// never downgraded.
-const upgradedHosts = new Set();
-const httpsExemptHosts = new Set();
-
-function isHttpsFallbackError(code) {
-  // TLS handshake / certificate errors (-107, -113, -200..-218) and
-  // connection-level failures that plain http may still serve.
-  return code === -107 || code === -113 ||
-         (code <= -200 && code >= -218) ||
-         [-100, -101, -102, -118].includes(code);
-}
-
-function isBlockedDomain(rawUrl) {
-  if (!trackerBlockEnabled) return false;
+function validProxy(raw) {
   try {
-    const hostname = new URL(rawUrl).hostname.toLowerCase();
-    // Check exact match and all parent domains
-    const parts = hostname.split('.');
-    for (let i = 0; i < parts.length - 1; i++) {
-      if (BLOCK_DOMAINS.has(parts.slice(i).join('.'))) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
+    if (typeof raw !== 'string') return false;
+    const url = new URL(raw);
+    return ['socks5:', 'socks4:', 'http:', 'https:'].includes(url.protocol) &&
+      !url.username && !url.password && !!url.hostname && !url.search && !url.hash &&
+      ['', '/'].includes(url.pathname) && !/[,;=\s]/.test(raw) && raw === url.protocol + '//' + url.host;
+  } catch { return false; }
 }
+const proxyConfig = url => url ? { mode: 'fixed_servers', proxyRules: url } : { mode: 'direct' };
+if (proxyUrl && !validProxy(proxyUrl)) { routingError = true; proxyUrl = ''; }
 
-function isNetworkRequest(rawUrl) {
+async function changeRoute(url) {
+  if (ghost.phase !== 'idle') return {ok:false,error:'Disconnect CyberGhost first.'};
+  if (changingRoute) return { ok:false, error:'Route change in progress' };
+  if (url && !validProxy(url)) return { ok:false, error:'Use scheme://host:port with no credentials or path.' };
+  changingRoute = true;
   try {
-    const { protocol } = new URL(rawUrl);
-    return ['http:', 'https:', 'ws:', 'wss:'].includes(protocol);
-  } catch {
-    return false;
+    const changes = await Promise.allSettled(managedSessions().map(async s => {
+      await s.setProxy(proxyConfig(url));
+      await s.closeAllConnections();
+    }));
+    routingError = changes.some(r => r.status === 'rejected');
+    if (routingError) return { ok:false, error:'Routing failed. Browsing is blocked until you reconfigure.' };
+    proxyUrl = url;
+    return { ok:true };
+  } finally {
+    changingRoute = false;
+    broadcast('network:status',networkStatus());
   }
 }
 
-// Multi-label public suffixes where the registrable domain is three labels
-// (e.g. bank.co.uk). Not exhaustive — covers the common cases; unknown hosts
-// fall back to the two-label rule.
-const SECOND_LEVEL_TLDS = new Set([
-  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'me.uk', 'net.uk',
-  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
-  'co.nz', 'org.nz', 'net.nz', 'govt.nz',
-  'co.jp', 'or.jp', 'ne.jp', 'ac.jp', 'go.jp',
-  'com.br', 'com.mx', 'com.ar', 'com.co',
-  'co.in', 'co.za', 'co.kr', 'co.id', 'co.th',
-  'com.sg', 'com.hk', 'com.tw', 'com.my', 'com.ph',
-  'com.tr', 'com.cn', 'com.vn', 'com.eg', 'com.sa'
-]);
-
-function baseDomain(host) {
-  const parts = host.toLowerCase().split('.');
-  if (parts.length >= 3 && SECOND_LEVEL_TLDS.has(parts.slice(-2).join('.'))) {
-    return parts.slice(-3).join('.');
-  }
-  return parts.slice(-2).join('.');
-}
-
-function isThirdPartyScript(details) {
-  // Block third-party scripts in the finance container
+function recordSanitisedUrl(original, cleaned) {
+  privacyReport.sanitised++;
+  if (privacyReport.sanitisedSamples.length >= MAX_SANITISED_SAMPLES) return;
   try {
-    if (!/\.js(\?|$)/i.test(details.url)) return false;
-    const reqHost = new URL(details.url).hostname;
-    const ref = details.referrer || details.url;
-    const refHost = new URL(ref).hostname;
-    // Same host or subdomain relationship = first-party
-    if (reqHost === refHost) return false;
-    return baseDomain(reqHost) !== baseDomain(refHost);
-  } catch {
-    return false;
-  }
+    const url = new URL(original);
+    const remaining = new Set(new URL(cleaned).searchParams.keys());
+    const paramsRemoved = [...url.searchParams.keys()].filter(key => !remaining.has(key));
+    if (paramsRemoved.length) privacyReport.sanitisedSamples.push({ host: url.hostname, paramsRemoved });
+  } catch {} // A malformed sample must not affect navigation.
 }
 
 async function configureSession(targetSession, partition = '') {
+  // Reapply the current route when returning to a dormant profile.
+  if (ghost.endpoint) await applySessionRoute(targetSession,ghost.endpoint);
+  else await targetSession.setProxy(proxyConfig(proxyUrl));
   if (targetSession.__ramConfigured) return;
   targetSession.__ramConfigured = true;
 
@@ -334,6 +279,7 @@ async function configureSession(targetSession, partition = '') {
   // Suffix match covers both global ('ram-finance') and profile-window
   // namespaced ('ram-p<uuid8>-finance') partitions.
   const isFinance = partition.endsWith('-finance');
+  const containerName = partition.slice(partition.lastIndexOf('-') + 1);
 
   // Resolve the window that owns this partition (for dialogs/IPC). Prefers the
   // focused window when it holds the partition (global partitions are shared
@@ -355,185 +301,128 @@ async function configureSession(targetSession, partition = '') {
 
   targetSession.setSpellCheckerEnabled(false);
 
-  // WebRTC IP leak protection — ensure ICE candidates only use the proxy/default interface
-  // This must be set per-session in addition to the command-line flag for full coverage.
-  if (targetSession.setWebRTCIPHandlingPolicy) {
-    try { targetSession.setWebRTCIPHandlingPolicy('default_public_interface_only'); } catch {}
+  function mediaKey(wc, origin) {
+    const ws = winStateForTabContents(wc);
+    if (!ws || isFinance || isScreenLocked || activeProfileIsDecoy || vaultMode === 'locked') return;
+    const tab = [...ws.tabViews].find(([,v]) => v.webContents === wc);
+    if (!tab || !origin) return;
+    try {
+      const site = new URL(origin);
+      if (site.protocol !== 'https:' || site.origin !== new URL(wc.getURL()).origin) return;
+      return { id: ws.win.id + ':' + tab[0], origin: site.origin, ws };
+    } catch { return; }
   }
-
-  if (proxyUrl) {
-    await targetSession.setProxy({
-      proxyRules: proxyUrl,
-      proxyBypassRules: '<local>'
-    });
-  }
-
-  targetSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    // Finance container: deny everything including media
-    if (isFinance) {
-      if (permission === 'media') privacyReport.mediaBlocked++;
-      callback(false);
-      return;
+  targetSession.setPermissionRequestHandler(async (wc, permission, callback, details) => {
+    if (permission !== 'media') return callback(false);
+    const key = mediaKey(wc, details.requestingUrl);
+    let allow = false;
+    if (key && details.isMainFrame !== false) {
+      try {
+        const result = await dialog.showMessageBox(key.ws.win, {
+          type:'question', buttons:['Block','Allow'], cancelId:0, defaultId:0,
+          message: 'Allow ' + key.origin + ' to use the camera or microphone in this tab?'
+        });
+        allow = result.response === 1 && mediaKey(wc, key.origin)?.id === key.id;
+        if (allow) recordVaultGrant(key.id, key.origin);
+      } catch {}
     }
-    if (permission === 'media') {
-      const allowed = vaultMode !== 'locked';
-      if (!allowed) {
-        privacyReport.mediaBlocked++;
-      } else {
-        // Record the grant for per-origin tracking (grant keys are
-        // window-scoped: `${winId}:${tabId}` — tab ids collide across windows)
-        try {
-          const origin = details?.requestingUrl || _wc.getURL();
-          const ws = winStateForTabContents(_wc);
-          const tabId = ws ? [...ws.tabViews.entries()].find(([, v]) => v.webContents === _wc)?.[0] : null;
-          if (ws && tabId != null) recordVaultGrant(`${ws.win.id}:${tabId}`, origin);
-        } catch {}
-      }
-      callback(allowed);
-      return;
-    }
-    // ── Notification Guard ────────────────────────────────────────────────────
-    if (permission === 'notifications') {
-      // Decoy profile: hard-block
-      if (activeProfileIsDecoy) { callback(false); return; }
-      // Locked screen: deny so notifications don't surface until unlocked
-      if (isScreenLocked) { callback(false); return; }
-      // Standard + hidden (while active): allow
-      callback(true);
-      return;
-    }
-    callback(false);
+    if (!allow) privacyReport.mediaBlocked++;
+    callback(allow);
   });
-
-  // Permission CHECKS gate origins whose grant predates a state change
-  // (lock, ghost mode, vault lock) — without this, an origin granted
-  // notifications before the screen locked could keep firing them while
-  // locked. Only user-visible permissions are gated: blanket denial here
-  // breaks normal navigation and resource loading in Electron 41.
-  targetSession.setPermissionCheckHandler((_wc, permission) => {
-    switch (permission) {
-      case 'notifications':
-        return !isFinance && !activeProfileIsDecoy && !isScreenLocked;
-      case 'media':
-        return !isFinance && vaultMode !== 'locked';
-      case 'geolocation':
-        return false; // request handler never grants it
-      default:
-        return true;
-    }
+  targetSession.setPermissionCheckHandler((wc, permission, origin) => {
+    if (permission !== 'media') return false;
+    const key = mediaKey(wc,origin);
+    return !!key && !!vaultGrantedOrigins.get(key.origin)?.has(key.id);
   });
 
   targetSession.webRequest.onBeforeRequest((details, callback) => {
     try {
+      // A dormant profile's workers must not keep fetching in the background.
+      if (partition.startsWith('persist:') && (isScreenLocked || profileSwitchInProgress ||
+          panicPromise || quitting || PARTITIONS.get(containerName) !== partition)) return callback({cancel:true});
       privacyReport.requests++;
 
-      if (requireWarp && !proxyUrl && isNetworkRequest(details.url) && !isLocalAddress(details.url)) {
-        privacyReport.blocked++;
-        callback({ cancel: true });
-        return;
-      }
-
-      // Tracker/ad block list
-      if (isBlockedDomain(details.url)) {
-        privacyReport.blocked++;
-        callback({ cancel: true });
-        return;
-      }
-
-      // Finance container: block third-party scripts
-      if (isFinance && isThirdPartyScript(details)) {
-        privacyReport.blocked++;
-        callback({ cancel: true });
-        return;
-      }
-
-      // HTTPS-only: upgrade plain http:// → https:// for network requests.
-      // Exemptions: local addresses (localhost, 127.x, RFC1918) and hosts
-      // already confirmed HTTP-only after a failed upgrade.
-      if (httpsOnlyEnabled && details.url.startsWith('http://') && isNetworkRequest(details.url) && !isLocalAddress(details.url)) {
-        let host = null;
-        try { host = new URL(details.url).hostname; } catch {}
-        if (host && !httpsExemptHosts.has(host)) {
-          upgradedHosts.add(host);
-          callback({ redirectURL: details.url.replace(/^http:\/\//, 'https://') });
-          return;
-        }
-      }
-
-      if (linkSanitiserEnabled || redirectBlockEnabled) {
-        const cleanedUrl = sanitiseUrl(details.url);
-        // Compare against the *normalized* form of the original URL so that
-        // cosmetic differences (e.g. URL parser adding a trailing slash to a
-        // bare domain) don't trigger an unnecessary redirect that would cause
-        // the webview to receive a spurious ERR_ABORTED for every navigation.
-        let normalizedOriginal;
-        try { normalizedOriginal = new URL(details.url).href; } catch { normalizedOriginal = details.url; }
-        if (cleanedUrl !== normalizedOriginal) {
-          privacyReport.sanitised++;
-          // Record a sample (host + list of removed params)
-          try {
-            const origUrl = new URL(details.url);
-            const cleanUrl = new URL(cleanedUrl);
-            const origParams = [...origUrl.searchParams.keys()];
-            const cleanParams = new Set(cleanUrl.searchParams.keys());
-            const removed = origParams.filter((k) => !cleanParams.has(k));
-            if (removed.length && privacyReport.sanitisedSamples.length < MAX_SANITISED_SAMPLES) {
-              privacyReport.sanitisedSamples.push({ host: origUrl.hostname, paramsRemoved: removed });
-            }
-          } catch {}
-          callback({ redirectURL: cleanedUrl });
-          return;
-        }
-      }
-
-      callback({ cancel: false });
+      const routeMismatch = ghost.phase === 'connected' && appliedRoutes.get(targetSession) !== ghost.endpoint;
+      const decision = evaluateRequest(details, {
+        suspend: resetting || routeMismatch,
+        blocked: networkStatus().blocked,
+        isFinance, trackerBlockEnabled, httpsOnlyEnabled, linkSanitiserEnabled, redirectBlockEnabled
+      });
+      if (decision.cancel) privacyReport.blocked++;
+      if (decision.sanitised) recordSanitisedUrl(details.url, decision.redirectURL);
+      callback(decision.redirectURL ? { redirectURL: decision.redirectURL } : { cancel: decision.cancel });
     } catch {
-      // Ensure callback is always called — a dropped callback hangs the request indefinitely.
-      callback({ cancel: false });
+      callback({ cancel: true });
     }
   });
 
-  // ── Downloads ────────────────────────────────────────────────────────────────
   targetSession.on('will-download', (_e, item) => {
-    const filename = item.getFilename();
-    const defaultPath = path.join(app.getPath('downloads'), filename);
     const owner = ownerWindow();
-    if (!owner) { item.cancel(); return; }
-    const sendOwner = (ch, payload) => { if (!owner.isDestroyed()) owner.webContents.send(ch, payload); };
-    dialog.showSaveDialog(owner, { defaultPath, title: 'Save file' }).then(({ canceled, filePath }) => {
-      if (canceled || !filePath) { item.cancel(); return; }
-      item.setSavePath(filePath);
-      sendOwner('download:start', { filename, total: item.getTotalBytes() });
-      item.on('updated', (_ev, state) => {
-        if (state === 'progressing') {
-          sendOwner('download:progress', {
-            filename, received: item.getReceivedBytes(), total: item.getTotalBytes()
-          });
-        }
-      });
-      item.once('done', (_ev, state) => {
-        sendOwner('download:done', { filename, state });
-      });
+    if (!owner) return item.cancel();
+    const filename = path.basename(item.getFilename());
+    item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'),filename) });
+    owner.webContents.send('download:start', {filename, total:item.getTotalBytes()});
+    item.once('done', (_event,state) => {
+      if (!owner.isDestroyed()) owner.webContents.send('download:done',{filename,state});
     });
   });
 }
 
-async function configureManagedSessions() {
-  await Promise.all(
-    [...PARTITIONS.values()].map((partition) =>
-      configureSession(session.fromPartition(partition), partition)
-    )
-  );
+async function preparePartitions(uuid, remember) {
+  const next = partitionsFor(uuid, remember);
+  await Promise.all([...next.values()].map(name => configureSession(session.fromPartition(name), name)));
+  return next;
+}
+
+function usePartitions(next, policy) {
+  // Existing regular windows all hold a reference to this same map.
+  for (const [container, name] of next) PARTITIONS.set(container, name);
+  rememberSignIns = policy.remember;
+  savedWipeOnQuit = policy.wipeOnQuit;
+  wipeIntervalMs = policy.interval;
+  scheduleCleanup();
+}
+
+function scheduleCleanup() {
+  wipeEngine.cancel(activeProfileUuid);
+  if (wipeIntervalMs) wipeEngine.schedule(activeProfileUuid, [...PARTITIONS.values()], wipeIntervalMs);
+}
+
+async function flushPartition(partition) {
+  const store = session.fromPartition(partition);
+  store.flushStorageData();
+  await store.cookies.flushStore();
+}
+
+async function clearPartition(partition) {
+  const s = session.fromPartition(partition);
+  await s.closeAllConnections();
+  await Promise.all([s.clearData(), s.clearAuthCache(), s.clearHostResolverCache()]);
+  if (s.isPersistent()) await flushPartition(partition);
+}
+
+async function parkPartition(partition) {
+  // Keep only site-authorized persistent state across a profile switch.
+  const store = session.fromPartition(partition);
+  await store.closeAllConnections();
+  await store.clearAuthCache();
+  await store.clearHostResolverCache();
+  await flushPartition(partition);
+}
+
+// A PIN-protected profile starts without a decryption key. Wiping its
+// saved tabs must still work before the first unlock.
+async function clearActiveSnapshot() {
+  if (tabSnapshotManager) return tabSnapshotManager.clear();
+  if (activeProfileUuid) await clearSnapshotFiles(profileManager.profileDir(activeProfileUuid));
 }
 
 async function clearManagedStorage() {
-  await Promise.all(
-    managedSessions().map(async (s) => {
-      await s.clearStorageData();
-      await s.clearCache();
-      await s.clearAuthCache();
-    })
-  );
+  sessionEpoch++;
+  for (const ws of windows.values()) {
+    for (const id of ws.tabViews.keys()) destroyTabView(ws,id);
+  }
+  await Promise.all([ghost.stop(), ...[...PARTITIONS.values(),...extraPartitions].map(clearPartition)]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -544,7 +433,24 @@ async function clearManagedStorage() {
  * Activate a profile: start its wipe timer, set up tab snapshot, notify renderer.
  */
 async function activateProfile(profile, key) {
+  const prefs = key ? await profileManager.readPrefs(profile.uuid, key) : {};
+  const policy = policyFor(profile, prefs);
+  const next = await preparePartitions(profile.uuid, policy.remember);
+  if (activeProfileUuid && activeProfileUuid !== profile.uuid) {
+    wipeEngine.cancel(activeProfileUuid);
+    sessionEpoch++;
+    notificationQueue.length = 0;
+    await tabSnapshotManager?.flush();
+    if (savedWipeOnQuit) pendingQuitWipes.add(activeProfileUuid);
+    for (const ws of windows.values()) {
+      if (!ws.profile) for (const id of ws.tabViews.keys()) destroyTabView(ws,id);
+    }
+    await Promise.all([ghost.stop(), ...[...PARTITIONS.values()].map(rememberSignIns ? parkPartition : clearPartition)]);
+    sendGlobalProfileWindows('session:reset');
+  }
+  tabSnapshotManager = null;
   activeProfileUuid = profile.uuid;
+  pendingQuitWipes.delete(activeProfileUuid);
   activeProfileKey = key || null;
   activeProfileName = profile.name || 'Anonymous';
   activeProfileColor = profile.color || '';
@@ -561,37 +467,16 @@ async function activateProfile(profile, key) {
     tabSnapshotManager = createSnapshotManager(dir, key);
   }
 
-  // Wipe engine: schedule with this profile's own interval (from encrypted
-  // prefs) so custom intervals survive profile switches instead of resetting
-  // to the 24h default
-  if (key) {
-    try {
-      const prefs = await profileManager.readPrefs(profile.uuid, key);
-      const ms = Number(prefs.wipeIntervalMs);
-      if (ms >= MIN_WIPE_MS && ms <= MAX_WIPE_MS) wipeIntervalMs = ms;
-    } catch {}
-  }
-  const partitions = CONTAINERS.map((c) => `ram-${c}`);
-  wipeEngine.schedule(profile.uuid, partitions, wipeIntervalMs);
+  usePartitions(next, policy);
+  notifyStoragePolicy();
 
   // Notify every window bound to the global profile (isolated profile
   // windows keep their own fixed profile)
   sendGlobalProfileWindows('profile:active', {
     uuid: profile.uuid,
     name: profile.name,
-    color: profile.color
+    color: profile.color, hasPin:activeProfileHasPin, pinLength:profile.pinLength
   });
-
-  // Update the profile label in all live tabs of global-profile windows
-  // (patched Notification reads it at call time in the main world)
-  for (const ws of windows.values()) {
-    if (ws.profile) continue;
-    for (const view of ws.tabViews.values()) {
-      view.webContents.executeJavaScript(
-        `window.__RAM_PROFILE_LABEL__ = ${JSON.stringify(activeProfileName)};`
-      ).catch(() => {});
-    }
-  }
 
   // Flush queued notifications on profile switch (no-op if locked or decoy)
   if (notificationQueue.length) {
@@ -633,51 +518,11 @@ function sendNotification(title, body) {
 // Network probe
 // ─────────────────────────────────────────────────────────────────────────────
 
-function probeNetwork(url = 'https://www.google.com/generate_204') {
-  return new Promise((resolve) => {
-    let settled = false;
-    const request = net.request({ method: 'GET', url });
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      request.abort();
-      resolve({ ok: false, url, error: 'Network probe timed out' });
-    }, 8000);
-
-    request.on('response', (response) => {
-      response.on('data', () => {});
-      response.on('end', () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve({
-          ok: response.statusCode >= 200 && response.statusCode < 400,
-          url,
-          statusCode: response.statusCode
-        });
-      });
-    });
-
-    request.on('error', (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve({ ok: false, url, error: error.message });
-    });
-
-    request.end();
-  });
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Webview hardening
-// ─────────────────────────────────────────────────────────────────────────────
-
 function hardenGuestWebContents(contents, ownerWin = null) {
   contents.setWindowOpenHandler(({ url }) => {
     const target = ownerWin && !ownerWin.isDestroyed() ? ownerWin : mainWindow;
     if (target && !target.isDestroyed() && /^https?:\/\//i.test(url)) {
-      target.webContents.send('browser:new-tab-request', sanitiseUrl(url));
+      target.webContents.send('browser:new-tab-request', url);
     }
     return { action: 'deny' };
   });
@@ -708,7 +553,7 @@ async function createBrowserWindow(profile = null) {
   // configured through the exact same hardening path as the global ones.
   let winPartitions;
   if (profile) {
-    const ns = `ram-p${profile.uuid.slice(0, 8)}`;
+    const ns = `ram-p${profile.uuid + '-' + require('node:crypto').randomUUID()}`;
     winPartitions = new Map(CONTAINERS.map((c) => [c, `${ns}-${c}`]));
     for (const partition of winPartitions.values()) extraPartitions.add(partition);
     await Promise.all(
@@ -736,16 +581,11 @@ async function createBrowserWindow(profile = null) {
     // builds use the platform icon from electron-builder)
     icon: path.join(__dirname, '../../build/icons/icon.png'),
     title: profile ? `Ram Browser — ${profile.name}` : 'Ram Browser',
-    // Start hidden when VPN is required (primary only); show once WARP
-    // reports Connected. Secondary windows open from an already-running app.
-    show: !(isPrimary && requireWarp),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      // sandbox omitted — sandbox:true on BrowserWindow prevents JS execution
-      // inside child webviews in Electron 41 on macOS (blank white page).
-      // Webviews themselves are sandboxed via will-attach-webview handler.
+      sandbox: true,
       webSecurity: true
     }
   });
@@ -759,27 +599,8 @@ async function createBrowserWindow(profile = null) {
   windows.set(win.id, winState);
   if (isPrimary) mainWindow = win;
 
-  // If VPN is required, show the primary window only once WARP reports
-  // Connected. Fallback: show after 10 seconds (prevents indefinite blank screen).
-  if (isPrimary && requireWarp) {
-    const showTimer = setTimeout(() => {
-      if (!win.isDestroyed() && !win.isVisible()) win.show();
-    }, 10_000);
-
-    const onWarpStatus = (status) => {
-      if (status?.connected && !win.isDestroyed() && !win.isVisible()) {
-        clearTimeout(showTimer);
-        win.show();
-        warpSupervisor.removeListener('status', onWarpStatus);
-      }
-    };
-    warpSupervisor.on('status', onWarpStatus);
-    // Also check immediately if already connected (dev mode with proxy configured)
-    if (proxyUrl) {
-      clearTimeout(showTimer);
-      win.show();
-    }
-  }
+  win.webContents.on('will-navigate', event => event.preventDefault());
+  win.webContents.on('will-attach-webview', event => event.preventDefault());
 
   // Screenshot protection. screenshotSecurity is a single-window module
   // (module-level _window) — attach only the primary; secondary windows get
@@ -797,9 +618,7 @@ async function createBrowserWindow(profile = null) {
         // profile has no credential to unlock with — locking it soft-locks
         // the app and 5 failed PIN attempts trigger a panic wipe.
         if (!activeProfileHasPin) return;
-        isScreenLocked = true;
-        // Every window on the global profile locks, not just the primary
-        sendGlobalProfileWindows('security:lock', { reason: reason || 'sleep' });
+        lockGlobal(reason || 'sleep');
       }
     });
   } else {
@@ -814,27 +633,7 @@ async function createBrowserWindow(profile = null) {
     });
   }
 
-  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    const partition = params.partition || winState.partitions.get('default');
-    if (![...winState.partitions.values()].includes(partition)) {
-      event.preventDefault();
-      return;
-    }
-    delete webPreferences.preload;
-    webPreferences.nodeIntegration = false;
-    webPreferences.contextIsolation = true;
-    // sandbox: true is intentionally omitted — without macOS App Sandbox entitlements
-    // (required for signed/packaged builds) the OS kills sandboxed renderer processes,
-    // resulting in a blank white webview. contextIsolation + nodeIntegration=false
-    // still prevent web content from accessing Node.js / Electron APIs.
-    webPreferences.webSecurity = true;
-    webPreferences.allowRunningInsecureContent = false;
-  });
-
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
+  win.webContents.setWindowOpenHandler(() => ({action:'deny'}));
 
   // Right-click context menu for the UI chrome (URL bar, settings inputs, etc.)
   win.webContents.on('context-menu', (_e, params) => {
@@ -858,17 +657,13 @@ async function createBrowserWindow(profile = null) {
   // how the renderer learns which (fixed) profile it hosts.
   win.webContents.on('did-finish-load', () => {
     if (win.isDestroyed()) return;
-    // Replay the one-shot DNS probe result for windows created after the probe
-    if (dnsProbeResult && !winState.profile) {
-      win.webContents.send('dns:probe-result', dnsProbeResult);
-    }
     if (winState.profile) {
       win.webContents.send('profile:active', { ...winState.profile });
     } else if (activeProfileUuid) {
       win.webContents.send('profile:active', {
         uuid: activeProfileUuid,
         name: activeProfileName,
-        color: activeProfileColor
+        color: activeProfileColor, hasPin:activeProfileHasPin
       });
     }
   });
@@ -942,6 +737,7 @@ function getOrCreateTabView(ws, tabId, partition) {
   const view = new WebContentsView({
     webPreferences: {
       partition: resolvedPartition,
+      sandbox: true,
       preload: path.join(__dirname, 'tab-preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
@@ -950,8 +746,12 @@ function getOrCreateTabView(ws, tabId, partition) {
     }
   });
 
-  // Profile label for notification prefixing is fetched synchronously by
-  // tab-preload.js (tabs:get-profile-label) — no dom-ready race.
+  view.webContents.on('will-navigate', (e, url) => {
+    if (!/^https?:\/\//i.test(url)) e.preventDefault();
+  });
+  view.webContents.on('did-start-navigation', (_e, _url, inPlace, isMainFrame) => {
+    if (isMainFrame && !inPlace) revokeVaultGrant(ws.win.id + ':' + tabId);
+  });
 
   // Forward navigation events to the owning window's UI renderer
   view.webContents.on('page-title-updated', (_e, title) => {
@@ -961,16 +761,16 @@ function getOrCreateTabView(ws, tabId, partition) {
   view.webContents.on('did-navigate', (_e, url) => {
     sendWin('tabview:navigated', {
       tabId, url,
-      canGoBack: view.webContents.canGoBack(),
-      canGoForward: view.webContents.canGoForward()
+      canGoBack: view.webContents.navigationHistory.canGoBack(),
+      canGoForward: view.webContents.navigationHistory.canGoForward()
     });
   });
 
   view.webContents.on('did-navigate-in-page', (_e, url) => {
     sendWin('tabview:navigated', {
       tabId, url,
-      canGoBack: view.webContents.canGoBack(),
-      canGoForward: view.webContents.canGoForward()
+      canGoBack: view.webContents.navigationHistory.canGoBack(),
+      canGoForward: view.webContents.navigationHistory.canGoForward()
     });
   });
 
@@ -984,34 +784,21 @@ function getOrCreateTabView(ws, tabId, partition) {
       loading: false,
       url: view.webContents.getURL(),
       title: view.webContents.getTitle(),
-      canGoBack: view.webContents.canGoBack(),
-      canGoForward: view.webContents.canGoForward()
+      canGoBack: view.webContents.navigationHistory.canGoBack(),
+      canGoForward: view.webContents.navigationHistory.canGoForward()
     });
   });
 
   view.webContents.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (errorCode === -3) return; // aborted (user navigated away)
 
-    // HTTPS-only fallback: if OUR http→https upgrade failed at the TLS or
-    // connection layer, mark the host HTTP-only and retry over plain http.
-    // Never triggers for URLs the user/page explicitly requested as https.
-    if (isMainFrame && httpsOnlyEnabled && validatedURL?.startsWith('https://') && isHttpsFallbackError(errorCode)) {
-      try {
-        const { hostname } = new URL(validatedURL);
-        if (upgradedHosts.has(hostname) && !httpsExemptHosts.has(hostname)) {
-          httpsExemptHosts.add(hostname);
-          view.webContents.loadURL(validatedURL.replace(/^https:\/\//, 'http://')).catch(() => {});
-          return;
-        }
-      } catch {}
-    }
-
+    if (!isMainFrame) return;
     sendWin('tabview:fail-load', { tabId, errorCode, errorDescription, url: validatedURL });
   });
 
   view.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) {
-      sendWin('browser:new-tab-request', sanitiseUrl(url));
+      sendWin('browser:new-tab-request', url);
     }
     return { action: 'deny' };
   });
@@ -1063,8 +850,8 @@ function getOrCreateTabView(ws, tabId, partition) {
 
     // Navigation
     items.push(
-      { label: 'Back',    enabled: view.webContents.navigationHistory?.canGoBack()    ?? view.webContents.canGoBack(),    click: () => view.webContents.goBack() },
-      { label: 'Forward', enabled: view.webContents.navigationHistory?.canGoForward() ?? view.webContents.canGoForward(), click: () => view.webContents.goForward() },
+      { label: 'Back',    enabled: view.webContents.navigationHistory.canGoBack(),    click: () => view.webContents.navigationHistory.goBack() },
+      { label: 'Forward', enabled: view.webContents.navigationHistory.canGoForward(), click: () => view.webContents.navigationHistory.goForward() },
       { label: 'Reload',  click: () => view.webContents.reload() },
       { type: 'separator' },
       { label: 'Copy Page URL', click: () => clipboard.writeText(pageURL || view.webContents.getURL()) }
@@ -1094,16 +881,11 @@ function destroyTabView(ws, tabId) {
   revokeVaultGrant(`${ws.win.id}:${tabId}`);
 }
 
-// Synchronous label fetch for tab-preload.js (runs before any page script).
-// Resolved per window: isolated profile windows report their own profile.
-ipcMain.on('tabs:get-profile-label', (e) => {
-  const ws = winStateForTabContents(e.sender);
-  e.returnValue = ws?.profile?.name ?? (activeProfileName || '');
-});
-
-ipcMain.handle('tabview:navigate', (e, { tabId, url, partition }) => {
+handle('tabview:navigate', (e, { tabId, url, partition }) => {
   const ws = winStateFor(e.sender);
   if (!ws) return;
+  if (quitting || resetting || profileSwitchInProgress || panicPromise || (!ws.profile && (isScreenLocked || (activeProfileHasPin && !activeProfileKey)))) return;
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return;
   // Moving a tab between containers (spec 6.5): a WebContentsView's session
   // partition is fixed at creation, so recreate the view in the new one.
   const existing = ws.tabViews.get(tabId);
@@ -1114,11 +896,12 @@ ipcMain.handle('tabview:navigate', (e, { tabId, url, partition }) => {
   view.webContents.loadURL(url).catch(() => {});
 });
 
-ipcMain.handle('tabview:show', (e, { tabId, bounds }) => {
+handle('tabview:show', (e, { tabId, bounds }) => {
   const ws = winStateFor(e.sender);
   if (!ws || ws.win.isDestroyed()) return;
   const view = ws.tabViews.get(tabId);
   if (!view) return;
+  if (!ws.profile && isScreenLocked) return;
   const b = {
     x: Math.round(bounds.x),
     y: Math.round(bounds.y),
@@ -1131,7 +914,7 @@ ipcMain.handle('tabview:show', (e, { tabId, bounds }) => {
   view.setBounds(b);
 });
 
-ipcMain.handle('tabview:hide', (e, tabId) => {
+handle('tabview:hide', (e, tabId) => {
   const ws = winStateFor(e.sender);
   if (!ws || ws.win.isDestroyed()) return;
   const view = ws.tabViews.get(tabId);
@@ -1140,36 +923,36 @@ ipcMain.handle('tabview:hide', (e, tabId) => {
   }
 });
 
-ipcMain.handle('tabview:close', (e, tabId) => {
+handle('tabview:close', (e, tabId) => {
   const ws = winStateFor(e.sender);
   if (!ws) return;
   destroyTabView(ws, tabId);
 });
 
-ipcMain.handle('tabview:go-back', (e, tabId) => {
-  winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.goBack();
+handle('tabview:go-back', (e, tabId) => {
+  winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.navigationHistory.goBack();
 });
 
-ipcMain.handle('tabview:go-forward', (e, tabId) => {
-  winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.goForward();
+handle('tabview:go-forward', (e, tabId) => {
+  winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.navigationHistory.goForward();
 });
 
-ipcMain.handle('tabview:reload', (e, tabId) => {
+handle('tabview:reload', (e, tabId) => {
   winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.reload();
 });
 
-ipcMain.on('tabview:zoom-in',    (e, tabId) => { const v = winStateFor(e.sender)?.tabViews.get(tabId); if (v) v.webContents.setZoomLevel(v.webContents.getZoomLevel() + 0.5); });
-ipcMain.on('tabview:zoom-out',   (e, tabId) => { const v = winStateFor(e.sender)?.tabViews.get(tabId); if (v) v.webContents.setZoomLevel(v.webContents.getZoomLevel() - 0.5); });
-ipcMain.on('tabview:zoom-reset', (e, tabId) => { winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.setZoomLevel(0); });
+listen('tabview:zoom-in',    (e, tabId) => { const v = winStateFor(e.sender)?.tabViews.get(tabId); if (v) v.webContents.setZoomLevel(v.webContents.getZoomLevel() + 0.5); });
+listen('tabview:zoom-out',   (e, tabId) => { const v = winStateFor(e.sender)?.tabViews.get(tabId); if (v) v.webContents.setZoomLevel(v.webContents.getZoomLevel() - 0.5); });
+listen('tabview:zoom-reset', (e, tabId) => { winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.setZoomLevel(0); });
 
-ipcMain.on('tabview:find', (e, { tabId, text, forward }) => {
+listen('tabview:find', (e, { tabId, text, forward }) => {
   const v = winStateFor(e.sender)?.tabViews.get(tabId);
   if (!v) return;
   if (!text) { v.webContents.stopFindInPage('clearSelection'); return; }
   v.webContents.findInPage(text, { forward: forward !== false, findNext: true });
 });
 
-ipcMain.on('tabview:find-stop', (e, tabId) => {
+listen('tabview:find-stop', (e, tabId) => {
   winStateFor(e.sender)?.tabViews.get(tabId)?.webContents.stopFindInPage('clearSelection');
 });
 
@@ -1256,8 +1039,8 @@ function buildAppMenu(profiles = []) {
     {
       label: 'Privacy',
       submenu: [
-        { label: 'Panic — Wipe Everything', accelerator: 'CommandOrControl+Shift+X', click: () => send('menu:panic') },
-        { label: 'Lock Now', accelerator: 'CommandOrControl+Shift+L', click: () => send('menu:lock') },
+        { label: 'Panic — Clear Browsing Session', accelerator: 'CommandOrControl+Shift+X', click: () => send('menu:panic') },
+        { label: 'Lock Now', accelerator: 'CommandOrControl+Shift+L', click: () => activeProfileHasPin ? lockGlobal('manual') : send('menu:lock') },
         { label: 'Privacy Controls', accelerator: 'CommandOrControl+Shift+P', click: () => send('menu:privacy') },
         { label: 'Screenshot Tool', accelerator: 'CommandOrControl+Shift+S', click: () => send('menu:screenshot') }
       ]
@@ -1295,35 +1078,6 @@ app.whenReady().then(async () => {
     try { app.dock.setIcon(path.join(__dirname, '../../build/icons/icon.png')); } catch {}
   }
 
-  // 0. Register phantom:// protocol handler
-  //    phantom://dashboard → built-in privacy dashboard (same as new tab page)
-  protocol.handle('phantom', (request) => {
-    const url = new URL(request.url);
-    // phantom://dashboard → serve the UI HTML
-    if (url.hostname === 'dashboard' || url.hostname === 'newtab') {
-      // Relative asset requests from the UI HTML (e.g. src/assets/ram-logo.svg)
-      // arrive as phantom://dashboard/src/assets/... — serve the whitelisted
-      // asset files, everything else falls through to the HTML itself.
-      if (url.pathname.startsWith('/src/assets/') && url.pathname.endsWith('.svg')) {
-        const assetName = path.basename(url.pathname);
-        const assetPath = path.join(__dirname, '../assets', assetName);
-        return net.fetch(`file://${assetPath}`);
-      }
-      const uiPath = path.join(__dirname, '../../phantom-browser-ui.html');
-      return net.fetch(`file://${uiPath}`);
-    }
-    // phantom://blank → empty page
-    if (url.hostname === 'blank') {
-      return new Response('<html><body style="background:#000;"></body></html>', {
-        headers: { 'Content-Type': 'text/html' }
-      });
-    }
-    return new Response('Not found', { status: 404 });
-  });
-
-  // 1. Configure managed sessions
-  await configureManagedSessions();
-
   // 2. Init profile manager (creates default profile if needed)
   await profileManager.init(app.getPath('userData'));
 
@@ -1333,8 +1087,9 @@ app.whenReady().then(async () => {
   // 3. Activate default profile
   const activeProfile = await profileManager.getActiveProfile();
   if (activeProfile) {
+    isScreenLocked = !!activeProfile.hasPin;
     // Resolve key for PIN-less profiles (OS keychain first, base64 fallback)
-    const key = await profileManager.resolveKey(activeProfile);
+    const key = isScreenLocked ? null : await profileManager.resolveKey(activeProfile);
     await activateProfile(activeProfile, key);
   }
 
@@ -1355,66 +1110,32 @@ app.whenReady().then(async () => {
   // 5. Start wipe countdown ticker — attach listeners BEFORE startTick() to avoid missing first event
   wipeEngine.on('tick', (countdowns) => {
     const uuid = activeProfileUuid;
-    const seconds = uuid ? countdowns[uuid] : null;
-    sendGlobalProfileWindows('wipe:countdown', {
+    const seconds = (uuid && countdowns[uuid]) ?? null;
+    broadcast('wipe:countdown', {
       seconds,
       formatted: seconds != null ? formatCountdown(seconds) : '--:--:--'
     });
   });
 
+  wipeEngine.clearManaged = async () => {
+    await Promise.all([clearManagedStorage(),clearActiveSnapshot()]);
+  };
   wipeEngine.startTick();
 
-  wipeEngine.on('wiped', async ({ profileUuid }) => {
-    // Spec 6.2: the tab snapshot survives the wipe cycle so tabs restore
-    // afterwards. Only panic / clear-all-data / ghost mode destroy it.
+  wipeEngine.on('before-wipe', () => {
+    resetting = true;
+    setVaultMode('locked');
+  });
+  wipeEngine.on('wiped', () => {
+    resetting = false;
     notificationQueue.length = 0;
     if (reportResetOnWipe) resetPrivacyReport();
-
-    // Revoke push subscriptions — clear service workers in all sessions
-    await Promise.allSettled(managedSessions().map((s) =>
-      s.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] })
-    ));
-
-    sendGlobalProfileWindows('wipe:done', { profileUuid });
+    broadcast('wipe:done');
   });
-
-  // 6. DNS leak verification — probe a well-known canary endpoint
-  //     If RAM_REQUIRE_VPN=1 we only proceed if WARP is connected.
-  //     The probe result is sent to the renderer for display.
-  probeNetwork('https://1.1.1.1/cdn-cgi/trace').then((result) => {
-    dnsProbeResult = {
-      ok: result.ok,
-      // If probe succeeds with requireWarp=true and no proxy, that means
-      // traffic escaped the VPN — report as a potential leak.
-      possibleLeak: result.ok && requireWarp && !proxyUrl
-    };
-    sendGlobalProfileWindows('dns:probe-result', dnsProbeResult);
-  }).catch(() => {});
-
-  // 7. WARP supervisor (graceful if warp-cli not installed)
-  warpSupervisor.start().catch(() => {});
-  warpSupervisor.on('status', (status) => {
-    broadcast('warp:status', { ...warpStatus(), supervisor: status });
+  wipeEngine.on('wipe-failed', () => {
+    resetting = false;
+    broadcast('wipe:failed');
   });
-  warpSupervisor.on('kill-switch', (active) => {
-    broadcast('warp:kill-switch', { active });
-    // Lock the screen when kill switch fires — VPN is dead, block access.
-    // PIN-less profiles are exempt (no credential to unlock with — the
-    // lock would be permanent and failed attempts trigger panic wipe);
-    // network is still blocked by requireWarp in onBeforeRequest.
-    // Lock UI only exists in the primary window (profile windows host
-    // PIN-less profiles by construction).
-    if (active && !isScreenLocked && activeProfileHasPin) {
-      isScreenLocked = true;
-      sendGlobalProfileWindows('security:lock', { reason: 'kill-switch' });
-    }
-  });
-
-  // Periodic WARP status push (fallback when supervisor is silent) — 30s is enough
-  warpStatusIntervalId = setInterval(() => {
-    broadcast('warp:status', { ...warpStatus(), supervisor: warpSupervisor.getStatus() });
-  }, 30_000);
-  if (warpStatusIntervalId.unref) warpStatusIntervalId.unref();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
@@ -1424,25 +1145,39 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
-  if (warpStatusIntervalId) { clearInterval(warpStatusIntervalId); warpStatusIntervalId = null; }
-  wipeEngine.stopTick();
-  warpSupervisor.stop();
   if (process.platform !== 'darwin') app.quit();
 });
 
-// Wipe on quit (feature #34)
-app.on('before-quit', async (e) => {
-  if (!wipeOnQuit || !activeProfileUuid) return;
+// Complete normal shutdown only after Chromium has flushed site data. Do not
+// copy cookies, extend their expiration or serialize them into tab snapshots.
+let readyToQuit = false;
+app.on('before-quit', async e => {
+  if (readyToQuit) return;
   e.preventDefault();
+  if (quitting) return;
+  quitting = true;
+  const wipe = rememberSignIns ? savedWipeOnQuit : wipeOnQuit;
   try {
-    const partitions = CONTAINERS.map((c) => `ram-${c}`);
-    await wipeEngine.wipeNow(activeProfileUuid, partitions);
-    await clearManagedStorage();
-    // Awaited: app.exit() below kills the process, so an un-awaited clear
-    // could leave the snapshot file on disk after a wipe-on-quit.
-    if (tabSnapshotManager) await tabSnapshotManager.clear();
-  } catch {}
-  app.exit(0);
+    if (activeProfileUuid) wipeEngine.cancel(activeProfileUuid);
+    await panicPromise;
+    for (const uuid of pendingQuitWipes) {
+      await Promise.all([clearSnapshotFiles(profileManager.profileDir(uuid)),
+        ...[...partitionsFor(uuid, true).values()].map(clearPartition)]);
+      pendingQuitWipes.delete(uuid);
+    }
+    if (wipe && activeProfileUuid) {
+      await wipeEngine.wipeNow(activeProfileUuid, [...PARTITIONS.values()]);
+    } else {
+      await Promise.all([ghost.stop(), tabSnapshotManager?.flush(),
+        ...(rememberSignIns ? [...PARTITIONS.values()].map(flushPartition) : [])]);
+    }
+    readyToQuit = true;
+    app.quit();
+  } catch {
+    quitting = false;
+    if (activeProfileUuid) scheduleCleanup();
+    dialog.showErrorBox('RAM could not finish quitting', 'Check available disk space and try again. Session cleanup or saving may be incomplete.');
+  }
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1464,6 +1199,7 @@ function setVaultMode(mode, durationMs = VAULT_TIMED_MS) {
   if (mode === 'timed') {
     vaultTimedExpiry = Date.now() + durationMs;
     vaultTimedTimer = setTimeout(() => {
+      vaultGrantedOrigins.clear();
       vaultMode = 'locked';
       vaultTimedExpiry = null;
       vaultTimedTimer = null;
@@ -1479,88 +1215,67 @@ function setVaultMode(mode, durationMs = VAULT_TIMED_MS) {
   return { mode: vaultMode, expiresAt: vaultTimedExpiry };
 }
 
-ipcMain.handle('vault:set-mode', (_e, mode, durationMs) => setVaultMode(mode, durationMs));
-ipcMain.handle('vault:get-mode', () => ({
+handle('vault:set-mode', (_e, mode, durationMs) => setVaultMode(mode, durationMs));
+handle('vault:get-mode', () => ({
   mode: vaultMode,
   expiresAt: vaultTimedExpiry,
   secondsLeft: vaultTimedExpiry ? Math.max(0, Math.ceil((vaultTimedExpiry - Date.now()) / 1000)) : null
 }));
 
-// WARP / network
-ipcMain.handle('warp:get-status', () => warpStatus());
-ipcMain.handle('network:probe', (_e, url) => probeNetwork(url));
-
-ipcMain.handle('vpn:get-proxy', () => ({ url: proxyUrl }));
-
-// Tor routing: routes all sessions through Tor's default SOCKS5 port (9050)
-// or the Tor Browser's SOCKS port (9150). User must have Tor running locally.
-const TOR_PROXY = 'socks5://127.0.0.1:9050';
-const TOR_BROWSER_PROXY = 'socks5://127.0.0.1:9150';
-
-ipcMain.handle('tor:enable', async () => {
-  // Try Tor Browser port first (9150), fall back to system Tor (9050)
-  const torUrl = TOR_BROWSER_PROXY;
-  const proxyConfig = { proxyRules: torUrl, proxyBypassRules: '<local>' };
-  await Promise.all([
-    session.defaultSession.setProxy(proxyConfig),
-    ...managedSessions().map((s) => s.setProxy(proxyConfig))
-  ]).catch(() => {});
-  proxyUrl = torUrl;
-  broadcast('warp:status', warpStatus());
-  return { ok: true };
-});
-
-ipcMain.handle('tor:disable', async () => {
-  const direct = { proxyRules: 'direct://' };
-  await Promise.all([
-    session.defaultSession.setProxy(direct),
-    ...managedSessions().map((s) => s.setProxy(direct))
-  ]).catch(() => {});
-  proxyUrl = process.env.RAM_PROXY_URL || process.env.PHANTOM_PROXY_URL || '';
-  broadcast('warp:status', warpStatus());
-  return { ok: true };
-});
-
-ipcMain.handle('vpn:set-proxy', async (_e, url) => {
-  if (!url) return { ok: false, error: 'URL is empty' };
-  try {
-    const parsed = new URL(url);
-    const allowed = ['socks5:', 'socks4:', 'http:', 'https:'];
-    if (!allowed.includes(parsed.protocol)) {
-      return { ok: false, error: `Protocol must be one of: socks5, socks4, http, https` };
-    }
-  } catch {
-    return { ok: false, error: 'Invalid proxy URL' };
+// Network
+handle('network:get-status', () => networkStatus());
+handle('vpn:get-proxy', () => ({ url:proxyUrl }));
+handle('vpn:set-proxy', (_e,url) => changeRoute(url));
+handle('vpn:disconnect', () => changeRoute(''));
+let previousProxy = '';
+handle('tor:enable', async () => {
+  if (ghost.phase !== 'idle') return {ok:false,error:'Disconnect CyberGhost first.'};
+  if (!/^socks5:\/\/127\.0\.0\.1:9[01]50$/.test(proxyUrl)) previousProxy = proxyUrl;
+  for (const port of [9150,9050]) {
+    const online = await new Promise(resolve => {
+      const socket = require('node:net').connect(port,'127.0.0.1');
+      function finish(ok) { socket.destroy(); resolve(ok); }
+      socket.setTimeout(1500, () => finish(false));
+      socket.on('error', () => finish(false));
+      socket.on('connect', () => socket.write(Buffer.from([5,1,0])));
+      socket.on('data', b => finish(b[0] === 5 && b[1] === 0));
+    });
+    if (online) return changeRoute('socks5://127.0.0.1:' + port);
   }
-  const proxyConfig = { proxyRules: url, proxyBypassRules: '<local>' };
-  await Promise.all([
-    session.defaultSession.setProxy(proxyConfig),
-    ...managedSessions().map((s) => s.setProxy(proxyConfig))
-  ]).catch(() => {});
-  proxyUrl = url;
-  broadcast('warp:status', warpStatus());
-  return { ok: true };
+  routingError = true;
+  broadcast('network:status',networkStatus());
+  return {ok:false};
+});
+handle('tor:disable', () => changeRoute(previousProxy));
+
+handle('cyberghost:status', () => ghost.status());
+handle('cyberghost:connect', (e,country) => {
+  if (isScreenLocked || activeProfileIsDecoy || resetting || quitting || panicPromise ||
+      profileSwitchInProgress || winStateFor(e.sender).profile) return {error:'Unavailable in this profile.'};
+  if (proxyUrl || changingRoute || routingError) return {error:'Disconnect the custom proxy or Tor first.'};
+  return ghost.connect(country);
+});
+handle('cyberghost:disconnect', () => ghost.stop(true));
+
+handle('cookies:import', async (e,container) => {
+  const ws = winStateFor(e.sender);
+  const epoch = sessionEpoch;
+  const valid = () => !ws.win.isDestroyed() && !isScreenLocked && !profileSwitchInProgress &&
+    !panicPromise && !resetting && !activeProfileIsDecoy && sessionEpoch === epoch;
+  if (!ws.partitions.has(container) || !valid()) return {error:'Import unavailable.'};
+  const name = (ws.profile?.name || activeProfileName) + ' / ' + container;
+  const target = session.fromPartition(ws.partitions.get(container));
+  return importCookies(dialog,ws.win,name,target.cookies,valid,target.isPersistent());
 });
 
-ipcMain.handle('vpn:disconnect', async () => {
-  const direct = { proxyRules: 'direct://' };
-  await Promise.all([
-    session.defaultSession.setProxy(direct),
-    ...managedSessions().map((s) => s.setProxy(direct))
-  ]).catch(() => {});
-  proxyUrl = '';
-  broadcast('warp:status', warpStatus());
-  return { ok: true };
-});
-
-ipcMain.handle('vpn:test', () => {
-  if (!proxyUrl) return { ok: false, error: 'No proxy configured' };
+handle('vpn:test', () => {
+  if (!networkStatus().configured || networkStatus().blocked) return { ok:false, error:'No usable proxy configured' };
   return new Promise((resolve) => {
     const start = Date.now();
     let settled = false;
     const done = (result) => { if (!settled) { settled = true; resolve(result); } };
     const timer = setTimeout(() => done({ ok: false, error: 'Timed out', latencyMs: Date.now() - start }), 8000);
-    const req = net.request({ method: 'GET', url: 'https://1.1.1.1/cdn-cgi/trace' });
+    const req = net.request({ session:session.fromPartition(PARTITIONS.get('default')), method:'GET', url:probe });
     req.on('response', (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
@@ -1578,10 +1293,11 @@ ipcMain.handle('vpn:test', () => {
 });
 
 // Privacy / panic
-ipcMain.handle('privacy:clear-all-data', async () => {
-  clipboard.clear();
+handle('privacy:clear-all-data', async () => {
+  if (process.env.NODE_ENV !== 'test') clipboard.clear();
   await clearManagedStorage();
-  tabSnapshotManager?.clear().catch(() => {});
+  await clearActiveSnapshot();
+  broadcast('session:reset');
   return { ok: true };
 });
 
@@ -1593,72 +1309,54 @@ let panicPromise = null;
 function performPanic() {
   if (panicPromise) return panicPromise;
   panicPromise = (async () => {
-    clipboard.clear();
+    if (process.env.NODE_ENV !== 'test') clipboard.clear();
     setVaultMode('locked');   // force vault to locked on panic
-    isScreenLocked = false;   // panic resets lock state (UI wiped)
+    // A wipe must never unlock a locked profile.
     notificationQueue.length = 0; // drop queued notifications
-    await clearManagedStorage();
-    // Revoke push subscriptions — clear service workers in all sessions
-    await Promise.allSettled(managedSessions().map((s) => s.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] })));
-    tabSnapshotManager?.clear().catch(() => {});
-    // Destroy all active WebContentsViews in every window. Detaching is not
-    // enough — webContents.stop() only halts loading, so media (e.g. YouTube
-    // audio) keeps playing in the orphaned view. Close the webContents like
-    // the normal tab-close path does, and revoke its vault grant.
-    for (const ws of windows.values()) {
-      for (const [tabId, view] of ws.tabViews) {
-        try { view.webContents.removeAllListeners(); } catch {}
-        try { if (!ws.win.isDestroyed()) ws.win.contentView?.removeChildView(view); } catch {}
-        try { view.webContents.close(); } catch {}
-        revokeVaultGrant(`${ws.win.id}:${tabId}`);
-      }
-      ws.tabViews.clear();
+    try {
+      await Promise.all([clearManagedStorage(), clearActiveSnapshot()]);
+    } finally {
+      resetPrivacyReport();
+      closeProfileWindows();
+      sendGlobalProfileWindows('privacy:panic-triggered');
     }
-    // Close isolated profile windows — panic leaves nothing on screen
-    closeProfileWindows();
-    // Fan out UI reset to every remaining (global-profile) window so panic
-    // from any window clears stale tab UI in all of them.
-    sendGlobalProfileWindows('privacy:panic-triggered');
   })().finally(() => { panicPromise = null; });
   return panicPromise;
 }
 
-ipcMain.handle('privacy:panic', async () => {
+handle('privacy:panic', async () => {
   await performPanic();
   return { ok: true };
 });
 
 // Wipe
-ipcMain.handle('wipe:get-countdown', () => {
+handle('wipe:get-countdown', () => {
   const seconds = activeProfileUuid ? wipeEngine.secondsRemaining(activeProfileUuid) : null;
   return { seconds, formatted: seconds != null ? formatCountdown(seconds) : '--:--:--' };
 });
 
-ipcMain.handle('wipe:trigger-now', async () => {
+handle('wipe:trigger-now', async () => {
   if (!activeProfileUuid) return { ok: false };
-  const partitions = CONTAINERS.map((c) => `ram-${c}`);
-  await wipeEngine.wipeNow(activeProfileUuid, partitions);
-  // wipeNow cancels the pending timer without rescheduling — restart the
-  // auto-wipe cycle so a manual wipe never disables the 24h guarantee
-  wipeEngine.schedule(activeProfileUuid, partitions, wipeIntervalMs);
-  // Snapshot intentionally preserved — same wipe cycle as the scheduled
-  // wipe (spec 6.2: tabs restore after wipe)
+  const partitions = [...PARTITIONS.values()];
+  try { await wipeEngine.wipeNow(activeProfileUuid, partitions); } finally { scheduleCleanup(); }
   return { ok: true };
 });
 
 // Per-container wipe — wipes the SENDER window's container partition
 // (an isolated profile window wipes its own namespaced session)
-ipcMain.handle('wipe:container', async (e, { container }) => {
+handle('wipe:container', async (e, { container }) => {
   if (!CONTAINERS.includes(container)) return { ok: false, reason: 'unknown_container' };
   const ws = winStateFor(e.sender);
-  const partition = ws?.partitions.get(container) || `ram-${container}`;
+  const partition = ws.partitions.get(container);
+  sessionEpoch++;
   try {
-    const s = session.fromPartition(partition);
-    const storageTypes = ['cookies','filesystem','indexdb','localstorage','shadercache','websql','serviceworkers','cachestorage'];
-    await s.clearStorageData({ storages: storageTypes });
-    await s.clearCache();
-    await s.clearAuthCache();
-    await s.clearHostResolverCache();
+    for (const state of windows.values()) {
+      for (const [id,view] of state.tabViews) {
+        if (view.__ramPartition === partition) destroyTabView(state,id);
+      }
+      if (state.partitions.get(container) === partition) state.win.webContents.send('session:container-cleared',container);
+    }
+    await clearPartition(partition);
     vaultGrantedOrigins.clear(); // clear all grants — safest after a container wipe
     return { ok: true, container };
   } catch (err) {
@@ -1666,55 +1364,121 @@ ipcMain.handle('wipe:container', async (e, { container }) => {
   }
 });
 
-// Configurable wipe interval (1h–7d)
-const MIN_WIPE_MS = 60 * 60 * 1000;        // 1 hour
-const MAX_WIPE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-let wipeIntervalMs = 24 * 60 * 60 * 1000;  // default 24h
+let wipeIntervalMs = 24 * HOUR;
 
-ipcMain.handle('wipe:get-interval', () => ({
-  ms: wipeIntervalMs,
-  hours: wipeIntervalMs / (60 * 60 * 1000)
-}));
-
-ipcMain.handle('wipe:set-interval', async (_e, { hours }) => {
-  const clampedH = Math.min(7 * 24, Math.max(1, Number(hours) || 24));
-  wipeIntervalMs = clampedH * 60 * 60 * 1000;
-  // Reschedule the active profile timer with new interval
-  if (activeProfileUuid) {
-    const partitions = CONTAINERS.map((c) => `ram-${c}`);
-    wipeEngine.schedule(activeProfileUuid, partitions, wipeIntervalMs);
-    // Persist per-profile so the interval survives switches and restarts
-    if (activeProfileKey) {
-      try {
-        const prefs = await profileManager.readPrefs(activeProfileUuid, activeProfileKey);
-        prefs.wipeIntervalMs = wipeIntervalMs;
-        await profileManager.writePrefs(activeProfileUuid, prefs, activeProfileKey);
-      } catch {}
-    }
+function storagePolicy(ws) {
+  return {
+    remember: !ws.profile && rememberSignIns,
+    isolated: !!ws.profile,
+    writable: !ws.profile && !isScreenLocked && !activeProfileIsDecoy,
+    hours: wipeIntervalMs / HOUR,
+    wipeOnQuit: rememberSignIns ? savedWipeOnQuit : wipeOnQuit
+  };
+}
+function notifyStoragePolicy() {
+  for (const ws of windows.values()) {
+    if (!ws.win.isDestroyed()) ws.win.webContents.send('storage:changed', storagePolicy(ws));
   }
-  return { ok: true, hours: clampedH };
+}
+function canChangeStorage(ws) {
+  return storagePolicy(ws).writable && !resetting && !quitting && !panicPromise &&
+    !profileSwitchInProgress && !changingRoute && !['connecting','disconnecting'].includes(ghost.phase) && !!activeProfileUuid;
+}
+handle('storage:get', e => storagePolicy(winStateFor(e.sender)));
+handle('storage:remember', async (e, enabled) => {
+  const ws = winStateFor(e.sender);
+  if (ws.win.isDestroyed() || !canChangeStorage(ws) || typeof enabled !== 'boolean') return {ok:false};
+  if (enabled === rememberSignIns) return {ok:true};
+  const epoch = sessionEpoch;
+  const uuid = activeProfileUuid;
+  const {response} = await dialog.showMessageBox(ws.win, {
+    type: 'warning', defaultId:0, cancelId:0,
+    buttons: ['Cancel', enabled ? 'Remember sign-ins' : 'Clear and switch to private'],
+    message: enabled ? 'Remember sign-ins for this profile?' : 'Remove saved sign-ins for this profile?',
+    detail: 'This closes regular tabs in all windows of this profile and clears their current site data and saved tabs. Save your work first. ' +
+      (enabled ? 'Sign in once in the new session. RAM will keep site data on this device. Automatic wipes and Wipe on Quit start off in this mode.'
+        : 'RAM will delete saved site data and return to in-memory browsing. Your private wipe settings will apply again.')
+  });
+  if (response !== 1 || ws.win.isDestroyed() || epoch !== sessionEpoch || uuid !== activeProfileUuid ||
+      !canChangeStorage(ws) || enabled === rememberSignIns) return {ok:false,canceled:true};
+  profileSwitchInProgress = true;
+  try {
+    const next = await preparePartitions(uuid, enabled);
+    if (epoch !== sessionEpoch || isScreenLocked || panicPromise || resetting || quitting) return {ok:false};
+    wipeEngine.cancel(uuid);
+    sessionEpoch++;
+    setVaultMode('locked');
+    for (const state of windows.values()) {
+      if (!state.profile) for (const id of state.tabViews.keys()) destroyTabView(state,id);
+    }
+    await Promise.all([clearActiveSnapshot(), ...[...PARTITIONS.values()].map(clearPartition)]);
+    const updates = {rememberSignIns:enabled, savedWipeMs:0, savedWipeOnQuit:false};
+    const prefs = activeProfileKey ? await profileManager.readPrefs(uuid,activeProfileKey) : {};
+    await profileManager.updateProfile(uuid, updates);
+    usePartitions(next,policyFor(updates,prefs));
+    sendGlobalProfileWindows('session:reset');
+    notifyStoragePolicy();
+    return {ok:true};
+  } catch {
+    scheduleCleanup();
+    return {ok:false,error:'Could not switch storage. Check your disk and try again.'};
+  } finally { profileSwitchInProgress = false; }
+});
+handle('storage:wipe-on-quit', async (e, enabled) => {
+  if (!canChangeStorage(winStateFor(e.sender)) || !rememberSignIns || typeof enabled !== 'boolean') return {ok:false};
+  const uuid = activeProfileUuid;
+  await profileManager.updateProfile(uuid,{savedWipeOnQuit:enabled});
+  if (uuid === activeProfileUuid && rememberSignIns) savedWipeOnQuit = enabled;
+  notifyStoragePolicy();
+  return {ok:true};
+});
+handle('wipe:get-interval', () => ({ms:wipeIntervalMs, hours:wipeIntervalMs / HOUR}));
+handle('wipe:set-interval', async (e, {hours}) => {
+  const ms = hours * HOUR;
+  if (!canChangeStorage(winStateFor(e.sender)) ||
+      (!validInterval(ms) && !(rememberSignIns && hours === 0))) return {ok:false};
+  const uuid = activeProfileUuid;
+  const epoch = sessionEpoch;
+  if (rememberSignIns) {
+    await profileManager.updateProfile(uuid, {savedWipeMs:ms});
+  } else if (activeProfileKey) {
+    const key = activeProfileKey;
+    const prefs = await profileManager.readPrefs(uuid,key);
+    await profileManager.writePrefs(uuid,{...prefs,wipeIntervalMs:ms},key);
+  }
+  if (uuid !== activeProfileUuid || epoch !== sessionEpoch) return {ok:false};
+  wipeIntervalMs = ms;
+  scheduleCleanup();
+  notifyStoragePolicy();
+  return {ok:true,hours};
 });
 
-ipcMain.on('app:notify', (_e, { title, body }) => {
+listen('app:notify', (_e, { title, body }) => {
   sendNotification(title, body);
 });
 
 // Profiles
-ipcMain.handle('profiles:list', async () => {
+handle('profiles:list', async () => {
   const profiles = await profileManager.listProfiles();
   return profiles.map(({ uuid, name, color, hidden, hasPin, hasDecoy, pinLength, createdAt }) => ({
     uuid, name, color, hidden, hasPin, hasDecoy, pinLength, createdAt
   }));
 });
 
-ipcMain.handle('profiles:create', async (_e, opts) => {
-  const profile = await profileManager.createProfile(opts);
+handle('profiles:create', async (_e, opts) => {
+  if (opts.pin && !/^\d{4,6}$/.test(opts.pin)) throw Error('Invalid PIN');
+  const {name,color,hidden,pin} = opts;
+  const profile = await profileManager.createProfile({name,color,hidden,pin});
   refreshAppMenu().catch(() => {});
   return { uuid: profile.uuid, name: profile.name, color: profile.color };
 });
 
-ipcMain.handle('profiles:switch', async (_e, { uuid, pin }) => {
-  if (profileSwitchInProgress) return { result: 'busy', error: 'Profile switch already in progress' };
+handle('profiles:switch', (e, args) => {
+  if (winStateFor(e.sender).profile || isScreenLocked) return { result:'busy' };
+  return switchActive(args);
+});
+async function switchActive({ uuid, pin }) {
+  if (quitting || profileSwitchInProgress || resetting || panicPromise) return { result: 'busy', error: 'Profile switch already in progress' };
   profileSwitchInProgress = true;
   try {
   const result = await profileManager.switchProfile(uuid, pin);
@@ -1729,8 +1493,8 @@ ipcMain.handle('profiles:switch', async (_e, { uuid, pin }) => {
       // Duress: no real-profile data may remain visible in another window
       closeProfileWindows();
       await clearManagedStorage();
-      tabSnapshotManager?.clear().catch(() => {});
-      clipboard.clear();
+      await clearActiveSnapshot();
+      if (process.env.NODE_ENV !== 'test') clipboard.clear();
       // Drop queued real-profile notifications — nothing may replay in or
       // after ghost mode (spec 6.14)
       notificationQueue.length = 0;
@@ -1752,12 +1516,12 @@ ipcMain.handle('profiles:switch', async (_e, { uuid, pin }) => {
   } finally {
     profileSwitchInProgress = false;
   }
-});
+}
 
-ipcMain.handle('profiles:active', async (e) => {
+handle('profiles:active', async (e) => {
   // Isolated profile windows report their own fixed profile, not the global one
   const ws = winStateFor(e.sender);
-  if (ws?.profile) return { ...ws.profile };
+  if (ws?.profile) return { ...ws.profile, isolated:true };
   const profile = await profileManager.getActiveProfile();
   if (!profile) return null;
   return {
@@ -1769,8 +1533,9 @@ ipcMain.handle('profiles:active', async (e) => {
   };
 });
 
-ipcMain.handle('profiles:update', async (_e, { uuid, updates }) => {
-  await profileManager.updateProfile(uuid, updates);
+handle('profiles:update', async (_e, { uuid, updates }) => {
+  const allowed = ['name','color','dashboardWidgets'];
+  await profileManager.updateProfile(uuid,Object.fromEntries(Object.entries(updates).filter(([key]) => allowed.includes(key))));
   refreshAppMenu().catch(() => {});
   return { ok: true };
 });
@@ -1782,7 +1547,7 @@ async function keyForProfile(profile) {
   return profileManager.resolveKey(profile);
 }
 
-ipcMain.handle('profiles:get-prefs', async (_e, { uuid }) => {
+handle('profiles:get-prefs', async (_e, { uuid }) => {
   const profile = await profileManager.getProfile(uuid);
   if (!profile) return null;
   const key = await keyForProfile(profile);
@@ -1790,7 +1555,7 @@ ipcMain.handle('profiles:get-prefs', async (_e, { uuid }) => {
   return profileManager.readPrefs(uuid, key);
 });
 
-ipcMain.handle('profiles:set-homepage', async (_e, { uuid, url }) => {
+handle('profiles:set-homepage', async (_e, { uuid, url }) => {
   const profile = await profileManager.getProfile(uuid);
   if (!profile) return { ok: false };
   const key = await keyForProfile(profile);
@@ -1801,7 +1566,7 @@ ipcMain.handle('profiles:set-homepage', async (_e, { uuid, url }) => {
   return { ok: true };
 });
 
-ipcMain.handle('profiles:get-homepage', async (_e, { uuid }) => {
+handle('profiles:get-homepage', async (_e, { uuid }) => {
   const profile = await profileManager.getProfile(uuid);
   if (!profile) return { url: null };
   const key = await keyForProfile(profile);
@@ -1810,14 +1575,19 @@ ipcMain.handle('profiles:get-homepage', async (_e, { uuid }) => {
   return { url: prefs.homepageUrl || null };
 });
 
-ipcMain.handle('profiles:set-unlock-phrase', async (_e, { uuid, phrase }) => {
+handle('profiles:set-unlock-phrase', async (_e, { uuid, phrase }) => {
+  if (!await profileManager.getProfile(uuid)) throw Error('Unknown profile');
   await profileManager.setUnlockPhrase(uuid, phrase);
   return { ok: true };
 });
 
-ipcMain.handle('profiles:unlock-hidden', async (_e, { phrase }) => {
+handle('profiles:unlock-hidden', async (e, { phrase }) => {
+  if (winStateFor(e.sender).profile || profileSwitchInProgress || resetting || panicPromise) return {found:false};
+  profileSwitchInProgress = true;
+  try {
   const result = await profileManager.unlockHiddenProfile(phrase);
   if (!result) return { found: false };
+  if (result.needsPin) return {found:true, needsPin:true, uuid:result.profile.uuid, pinLength:result.profile.pinLength};
   activeProfileIsDecoy = false;
   await activateProfile(result.profile, result.key);
   return {
@@ -1828,9 +1598,15 @@ ipcMain.handle('profiles:unlock-hidden', async (_e, { phrase }) => {
       color: result.profile.color
     }
   };
+  } finally { profileSwitchInProgress = false; }
 });
 
-ipcMain.handle('profiles:delete', async (_e, uuid) => {
+handle('profiles:delete', async (e, uuid) => {
+  if (uuid === activeProfileUuid || !canChangeStorage(winStateFor(e.sender))) return {ok:false};
+  const profile = await profileManager.getProfile(uuid);
+  if (!profile) return {ok:false};
+  if (profile.rememberSignIns) await Promise.all([...partitionsFor(uuid,true).values()].map(clearPartition));
+  pendingQuitWipes.delete(uuid);
   await profileManager.deleteProfile(uuid);
   refreshAppMenu().catch(() => {});
   // Close any open isolated window for the deleted profile
@@ -1841,7 +1617,8 @@ ipcMain.handle('profiles:delete', async (_e, uuid) => {
 });
 
 // PIN
-ipcMain.handle('pin:verify', async (_e, { uuid, pin }) => {
+handle('pin:verify', async (_e, { uuid, pin }) => {
+  if (uuid !== activeProfileUuid) return 'invalid';
   const dir = profileManager.profileDir(uuid);
   const result = await verifyPin(dir, pin);
   // Self-heal profiles created before pinLength was recorded so the PIN
@@ -1858,7 +1635,11 @@ ipcMain.handle('pin:verify', async (_e, { uuid, pin }) => {
   return result;
 });
 
-ipcMain.handle('pin:set', async (_e, { uuid, pin }) => {
+handle('pin:set', async (e, { uuid, pin, current }) => {
+  if (uuid !== activeProfileUuid || winStateFor(e.sender).profile) return {ok:false,error:'Switch to this profile first.'};
+  if (activeProfileHasPin && (!current || await verifyPin(profileManager.profileDir(uuid),current) !== 'valid')) {
+    return {ok:false,error:'Current PIN is incorrect.'};
+  }
   // The overlay renders 4–6 dot slots — a PIN outside that range could never
   // be entered again, permanently locking the profile.
   if (!/^\d{4,6}$/.test(String(pin))) return { ok: false, error: 'PIN must be 4–6 digits' };
@@ -1866,6 +1647,9 @@ ipcMain.handle('pin:set', async (_e, { uuid, pin }) => {
   const profile = await profileManager.getProfile(uuid);
   if (!profile) return { ok: false, error: 'Profile not found' };
 
+  if (profile.hasDecoy && (String(pin).length !== profile.pinLength || await verifyPin(dir,pin) === 'decoy')) {
+    return {ok:false,error:'Use a PIN of the same length that differs from your decoy.'};
+  }
   // Read prefs under the CURRENT key before it is destroyed — otherwise the
   // next unlock derives a PIN key that can't decrypt them and healPrefs
   // silently resets homepage/wipe-interval to defaults.
@@ -1877,6 +1661,7 @@ ipcMain.handle('pin:set', async (_e, { uuid, pin }) => {
     try { prefs = await profileManager.readPrefs(uuid, oldKey); } catch {}
   }
 
+  await tabSnapshotManager?.flush();
   await setPin(dir, pin);
 
   // Re-encrypt prefs under the PIN-derived key and destroy the stored key
@@ -1896,7 +1681,7 @@ ipcMain.handle('pin:set', async (_e, { uuid, pin }) => {
   });
 
   // Re-encrypt the existing tab snapshot under the PIN-derived key so
-  // post-wipe tab restore keeps working. rekey() clears the snapshot if the
+  // startup tab restore keeps working. rekey() clears the snapshot if the
   // old blob can't be decrypted, so a stale undecryptable file never lingers.
   if (oldKey) {
     try { await createSnapshotManager(dir, oldKey).rekey(oldKey, newKey); } catch {}
@@ -1906,6 +1691,7 @@ ipcMain.handle('pin:set', async (_e, { uuid, pin }) => {
   if (uuid === activeProfileUuid) {
     activeProfileKey = newKey;
     activeProfileHasPin = true;
+    sendGlobalProfileWindows('profile:active', {uuid,name:activeProfileName,color:activeProfileColor,hasPin:true,pinLength:String(pin).length});
     tabSnapshotManager = createSnapshotManager(dir, newKey);
   }
 
@@ -1918,7 +1704,9 @@ ipcMain.handle('pin:set', async (_e, { uuid, pin }) => {
   return { ok: true };
 });
 
-ipcMain.handle('pin:set-decoy', async (_e, { uuid, pin }) => {
+handle('pin:set-decoy', async (e, { uuid, pin, current }) => {
+  if (!current || uuid !== activeProfileUuid || winStateFor(e.sender).profile ||
+      await verifyPin(profileManager.profileDir(uuid),current) !== 'valid') return {ok:false,error:'Current PIN is incorrect.'};
   if (!/^\d{4,6}$/.test(String(pin))) return { ok: false, error: 'PIN must be 4–6 digits' };
   // The decoy must be the same length as the real PIN: the overlay
   // auto-submits at the real PIN's length, and a length difference would be
@@ -1929,37 +1717,69 @@ ipcMain.handle('pin:set-decoy', async (_e, { uuid, pin }) => {
     return { ok: false, error: `Decoy PIN must match your real PIN length (${profile.pinLength} digits)` };
   }
   const dir = profileManager.profileDir(uuid);
+  if (!profile.hasPin || await verifyPin(dir,pin) === 'valid') return {ok:false,error:'Choose a different PIN from your real one.'};
+  const target = profile.decoyTargetUuid && await profileManager.getProfile(profile.decoyTargetUuid);
+  const decoy = target || await profileManager.createProfile({name:'Personal',hidden:true});
   await setDecoyPin(dir, pin);
-  await profileManager.updateProfile(uuid, { hasDecoy: true });
+  await profileManager.updateProfile(uuid, { hasDecoy:true, decoyTargetUuid:decoy.uuid });
   return { ok: true };
 });
 
 // Settings → main-process flags
-ipcMain.on('settings:wipe-on-quit',    (_e, enabled) => { wipeOnQuit = Boolean(enabled); });
-ipcMain.on('settings:require-vpn',     (_e, enabled) => { requireWarp = Boolean(enabled); });
-ipcMain.on('settings:link-sanitiser',  (_e, enabled) => { linkSanitiserEnabled = Boolean(enabled); });
-ipcMain.on('settings:redirect-block',  (_e, enabled) => { redirectBlockEnabled = Boolean(enabled); });
-ipcMain.on('settings:https-only',      (_e, enabled) => { httpsOnlyEnabled = Boolean(enabled); });
-ipcMain.on('settings:tracker-block',   (_e, enabled) => { trackerBlockEnabled = Boolean(enabled); });
-ipcMain.on('settings:auto-lock',       (_e, enabled) => { autoLockOnSleep = Boolean(enabled); });
-ipcMain.on('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolean(enabled); });
+listen('settings:wipe-on-quit', (_e, enabled) => {
+  if (wipeOnQuit === Boolean(enabled)) return;
+  wipeOnQuit = Boolean(enabled);
+  if (!rememberSignIns) notifyStoragePolicy();
+});
+listen('settings:require-vpn',     (_e, enabled) => { requireProxy = enforceProxy || Boolean(enabled); broadcast('network:status',networkStatus()); });
+listen('settings:link-sanitiser',  (_e, enabled) => { linkSanitiserEnabled = Boolean(enabled); });
+listen('settings:redirect-block',  (_e, enabled) => { redirectBlockEnabled = Boolean(enabled); });
+listen('settings:https-only',      (_e, enabled) => { httpsOnlyEnabled = Boolean(enabled); });
+listen('settings:tracker-block',   (_e, enabled) => { trackerBlockEnabled = Boolean(enabled); });
+listen('settings:auto-lock',       (_e, enabled) => { autoLockOnSleep = Boolean(enabled); });
+listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolean(enabled); });
 
-// Screen unlock — called by renderer after successful PIN entry on lock screen
-ipcMain.on('security:screen-unlocked', () => {
+function lockGlobal(reason) {
+  if (!activeProfileHasPin) return;
+  isScreenLocked = true;
+  sessionEpoch++;
+  setVaultMode('locked');
+  ghost.stop().catch(()=>{});
+  for (const ws of windows.values()) {
+    if (ws.profile || ws.win.isDestroyed()) continue;
+    for (const view of ws.tabViews.values()) {
+      if (ws.win.contentView.children.includes(view)) ws.win.contentView.removeChildView(view);
+    }
+    ws.win.webContents.focus();
+  }
+  sendGlobalProfileWindows('security:lock',{reason});
+}
+listen('security:lock-now', e => { if (!winStateFor(e.sender).profile) lockGlobal('inactivity'); });
+
+handle('security:unlock', async (e, {uuid,pin}) => {
+  if (winStateFor(e.sender).profile || uuid !== activeProfileUuid) return 'invalid';
+  const result = await verifyPin(profileManager.profileDir(uuid),pin);
+  if (result === 'invalid') return result;
+  if (result === 'decoy' || !activeProfileKey) {
+    const change = await switchActive({uuid,pin});
+    if (!['ok','decoy'].includes(change.result)) return 'invalid';
+  }
   isScreenLocked = false;
-  // Flush any notifications that were queued while locked
+  notifyStoragePolicy();
   flushNotificationQueue();
+  return result;
 });
 
 // Tab snapshot — primary window only. Secondary windows (same-profile "New
 // Window" or isolated profile windows) must neither clobber nor restore the
 // primary window's snapshot.
-ipcMain.on('tabs:snapshot', (e, { tabs, activeIndex }) => {
-  if (BrowserWindow.fromWebContents(e.sender) !== mainWindow) return;
-  tabSnapshotManager?.write(tabs, activeIndex);
+listen('tabs:snapshot', (e, { tabs, activeIndex }) => {
+  if (quitting || isScreenLocked || profileSwitchInProgress || resetting || panicPromise || BrowserWindow.fromWebContents(e.sender) !== mainWindow) return;
+  if (!tabs.length) clearActiveSnapshot().catch(()=>{});
+  else tabSnapshotManager?.write(tabs, activeIndex);
 });
 
-ipcMain.handle('tabs:restore', async (e) => {
+handle('tabs:restore', async (e) => {
   if (BrowserWindow.fromWebContents(e.sender) !== mainWindow) return null;
   if (!tabSnapshotManager) return null;
   return tabSnapshotManager.read();
@@ -1968,7 +1788,7 @@ ipcMain.handle('tabs:restore', async (e) => {
 
 // Screenshot protection toggle — applies to every open window, and the flag
 // is used for windows created later
-ipcMain.handle('security:set-content-protection', (_e, enabled) => {
+handle('security:set-content-protection', (_e, enabled) => {
   contentProtectionEnabled = Boolean(enabled);
   // Primary window via the screenshot module (keeps its internal state in
   // sync — captureWindowFrame relies on it to restore protection)
@@ -1983,20 +1803,20 @@ ipcMain.handle('security:set-content-protection', (_e, enabled) => {
 });
 
 // Safe screenshot capture — captures the window that requested it
-ipcMain.handle('screenshot:capture', async (e) => {
+handle('screenshot:capture', async (e) => {
   const requestingWin = BrowserWindow.fromWebContents(e.sender);
   const dataUrl = await screenshotSecurity.captureWindowFrame(requestingWin);
   return { dataUrl };
 });
 
-ipcMain.handle('screenshot:save', async (_e, { dataUrl, filePath }) => {
+handle('screenshot:save', async (_e, { dataUrl, filePath }) => {
   try {
     // Strip EXIF and metadata before saving
     const cleanDataUrl = stripDataUrlMetadata(dataUrl);
     const base64 = cleanDataUrl.replace(/^data:image\/\w+;base64,/, '');
     const buf = Buffer.from(base64, 'base64');
     const { dialog } = require('electron');
-    const target = filePath || (await dialog.showSaveDialog({
+    const target = (await dialog.showSaveDialog({
       defaultPath: `ram-screenshot-${Date.now()}.png`,
       filters: [{ name: 'PNG Image', extensions: ['png'] }]
     })).filePath;
@@ -2009,6 +1829,6 @@ ipcMain.handle('screenshot:save', async (_e, { dataUrl, filePath }) => {
 });
 
 // Privacy report
-ipcMain.handle('privacy:get-report', () => getPrivacyReport());
-ipcMain.handle('privacy:reset-report', () => { resetPrivacyReport(); return { ok: true }; });
+handle('privacy:get-report', () => getPrivacyReport());
+handle('privacy:reset-report', () => { resetPrivacyReport(); return { ok: true }; });
 

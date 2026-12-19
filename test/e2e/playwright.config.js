@@ -13,5 +13,5 @@ module.exports = {
   },
   // Run tests sequentially (Electron is single-process per test)
   workers: 1,
-  reporter: [['list'], ['html', { open: 'never', outputFolder: 'test-results/e2e' }]]
+  reporter: [['list'], ['html', { open: 'never', outputFolder: require('node:path').resolve(__dirname, '../../playwright-report') }]]
 };

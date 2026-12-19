@@ -108,7 +108,9 @@ async function loadIndex() {
     const raw = await fs.readFile(indexPath, 'utf8');
     indexCache = JSON.parse(raw);
     return indexCache;
-  } catch {
+  } catch (err) {
+    // Never replace an existing profile index after a read or parse failure.
+    if (err.code !== 'ENOENT') throw err;
     indexCache = { version: 1, activeUuid: null, profiles: [] };
     return indexCache;
   }
@@ -117,7 +119,13 @@ async function loadIndex() {
 async function saveIndex(index) {
   indexCache = index;
   const indexPath = path.join(profilesRoot, 'profiles-index.json');
-  await fs.writeFile(indexPath, JSON.stringify(index, null, 2), 'utf8');
+  const temp = indexPath + '.' + crypto.randomUUID() + '.tmp';
+  try {
+    await fs.writeFile(temp, JSON.stringify(index, null, 2), { mode: 0o600 });
+    await fs.rename(temp,indexPath);
+  } finally {
+    await fs.rm(temp,{force:true});
+  }
 }
 
 // ── profile CRUD ──────────────────────────────────────────────────────────────
@@ -168,19 +176,21 @@ async function createProfile(opts = {}) {
   const prefs = defaultPrefs(name, color);
   await writePrefs(uuid, prefs, key);
 
+  const keySafe = pin ? null : protectKey(key);
   const descriptor = {
     uuid,
     name: prefs.name,
     color,
     hidden,
     hasPin: hasPinFlag,
+    pinLength: pin ? String(pin).length : null,
     hasDecoy: hasDecoyFlag,
     decoyTargetUuid: decoyTargetUuid || null,
     createdAt: Date.now(),
     // For PIN-less profiles: protect key with OS keychain (safeStorage).
     // Falls back to plain base64 if safeStorage is unavailable.
-    keySafe: pin ? null : protectKey(key),
-    keyBase64: pin ? null : (protectKey(key) ? null : key.toString('base64'))
+    keySafe,
+    keyBase64: pin || keySafe ? null : key.toString('base64')
   };
 
   const index = await loadIndex();
@@ -460,6 +470,7 @@ async function unlockHiddenProfile(phrase) {
       const key = await deriveKey(phrase, salt);
       const plain = decrypt(hash, key);
       if (plain.equals(UNLOCK_TOKEN)) {
+        if (profile.hasPin) return { profile, needsPin:true };
         await activateProfile(profile.uuid);
         const profileKey = await resolveKey(profile, null);
         return { profile, key: profileKey };

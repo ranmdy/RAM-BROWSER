@@ -27,7 +27,7 @@ let scratchDir;
 test.beforeAll(async () => {
   scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ram-e2e-flows-'));
   electronApp = await electron.launch({
-    args: [APP_ENTRY],
+    args: [APP_ENTRY, '--use-mock-keychain'],
     env: {
       ...process.env,
       NODE_ENV: 'test',

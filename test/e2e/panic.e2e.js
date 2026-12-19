@@ -26,7 +26,7 @@ let scratchDir;
 test.beforeAll(async () => {
   scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ram-e2e-panic-'));
   electronApp = await electron.launch({
-    args: [APP_ENTRY],
+    args: [APP_ENTRY, '--use-mock-keychain'],
     env: {
       ...process.env,
       NODE_ENV: 'test',
@@ -121,7 +121,7 @@ test('main-process panic path (menu accelerator equivalent) resets all windows a
     await expect(pages[idx].locator('.tab')).toHaveCount(2, { timeout: 5000 });
   }
 
-  // Click the real "Panic — Wipe Everything" menu item in the main process.
+  // Click the real "Panic — Clear Browsing Session" menu item in the main process.
   // It sends 'menu:panic' to the focused window → triggerPanic() → main wipe
   // → broadcast. Focus a secondary window first so the trigger is non-primary.
   await electronApp.evaluate(({ BrowserWindow }) => {
@@ -164,13 +164,13 @@ test('panic destroys tab WebContents (no orphaned media playback)', async () => 
 
   const baseline = await allWebContentsCount();
 
-  // Navigate two real tab views in window 0 (data: URLs — offline-safe)
+  // Navigate two real tab views in window 0 (loopback URLs — offline-safe)
   await pages[0].evaluate(() => {
     for (let i = 0; i < 2; i++) {
       const t = createTab({ active: true });
       phantom.tabViews.navigate(
         t.id,
-        `data:text/html,<title>leak-probe-${i}</title><h1>leak probe</h1>`,
+        `http://127.0.0.1:1/leak-probe-${i}`,
         partitionByContainer[t.container] || partitionByContainer.default
       );
     }

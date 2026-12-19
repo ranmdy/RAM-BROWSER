@@ -4,6 +4,24 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('phantom', {
 
+  engine: {
+    status: () => ipcRenderer.invoke('cyberghost:status'),
+    connect: country => ipcRenderer.invoke('cyberghost:connect',country),
+    disconnect: () => ipcRenderer.invoke('cyberghost:disconnect'),
+    onChange: cb => ipcRenderer.on('cyberghost:state', (_e,state) => cb(state))
+  },
+  cookies: { import: container => ipcRenderer.invoke('cookies:import',container) },
+  storage: {
+    get: () => ipcRenderer.invoke('storage:get'),
+    remember: enabled => ipcRenderer.invoke('storage:remember', enabled),
+    wipeOnQuit: enabled => ipcRenderer.invoke('storage:wipe-on-quit', enabled),
+    onChange: cb => ipcRenderer.on('storage:changed', (_e, policy) => cb(policy))
+  },
+  session: {
+    onReset: cb => ipcRenderer.on('session:reset', () => cb()),
+    onContainerCleared: cb => ipcRenderer.on('session:container-cleared', (_e,c) => cb(c)),
+    onFailure: cb => ipcRenderer.on('wipe:failed', () => cb())
+  },
   // ── window state ─────────────────────────────────────────────────────────────
   window: {
     onFullScreen: (cb) => ipcRenderer.on('window:fullscreen', (_e, on) => cb(on))
@@ -38,9 +56,9 @@ contextBridge.exposeInMainWorld('phantom', {
     }
   },
 
-  // ── WARP / VPN ──────────────────────────────────────────────────────────────
-  warp: {
-    getStatus:  () => ipcRenderer.invoke('warp:get-status'),
+  // ── Network / VPN ──────────────────────────────────────────────────────────────
+  network: {
+    getStatus:  () => ipcRenderer.invoke('network:get-status'),
     getProxy:   () => ipcRenderer.invoke('vpn:get-proxy'),
     setProxy:   (url) => ipcRenderer.invoke('vpn:set-proxy', url),
     disconnect: () => ipcRenderer.invoke('vpn:disconnect'),
@@ -49,19 +67,9 @@ contextBridge.exposeInMainWorld('phantom', {
     disableTor: () => ipcRenderer.invoke('tor:disable'),
     onStatus:  (cb) => {
       const listener = (_e, status) => cb(status);
-      ipcRenderer.on('warp:status', listener);
-      return () => ipcRenderer.removeListener('warp:status', listener);
+      ipcRenderer.on('network:status', listener);
+      return () => ipcRenderer.removeListener('network:status', listener);
     },
-    onDnsProbe: (cb) => {
-      const listener = (_e, data) => cb(data);
-      ipcRenderer.on('dns:probe-result', listener);
-      return () => ipcRenderer.removeListener('dns:probe-result', listener);
-    },
-    onKillSwitch: (cb) => {
-      const listener = (_e, data) => cb(data);
-      ipcRenderer.on('warp:kill-switch', listener);
-      return () => ipcRenderer.removeListener('warp:kill-switch', listener);
-    }
   },
 
   // ── wipe engine ─────────────────────────────────────────────────────────────
@@ -106,8 +114,8 @@ contextBridge.exposeInMainWorld('phantom', {
   // ── PIN ──────────────────────────────────────────────────────────────────────
   pin: {
     verify:   (uuid, pin) => ipcRenderer.invoke('pin:verify',     { uuid, pin }),
-    set:      (uuid, pin) => ipcRenderer.invoke('pin:set',        { uuid, pin }),
-    setDecoy: (uuid, pin) => ipcRenderer.invoke('pin:set-decoy',  { uuid, pin })
+    set:      (uuid, pin, current) => ipcRenderer.invoke('pin:set', {uuid,pin,current}),
+    setDecoy: (uuid, pin, current) => ipcRenderer.invoke('pin:set-decoy', {uuid,pin,current})
   },
 
   // ── Settings → main process flags ────────────────────────────────────────────
@@ -137,17 +145,13 @@ contextBridge.exposeInMainWorld('phantom', {
     }
   },
 
-  // ── network ──────────────────────────────────────────────────────────────────
-  network: {
-    probe: (url) => ipcRenderer.invoke('network:probe', url)
-  },
-
   // ── security ─────────────────────────────────────────────────────────────────
   security: {
     setContentProtection: (enabled) => ipcRenderer.invoke('security:set-content-protection', enabled),
     captureScreen:        ()         => ipcRenderer.invoke('screenshot:capture'),
     saveScreenshot:       (dataUrl, filePath) => ipcRenderer.invoke('screenshot:save', { dataUrl, filePath }),
-    screenUnlocked:       ()         => ipcRenderer.send('security:screen-unlocked'),
+    lock: () => ipcRenderer.send('security:lock-now'),
+    unlock: (uuid,pin) => ipcRenderer.invoke('security:unlock',{uuid,pin}),
     onLock: (cb) => {
       const listener = (_e, data) => cb(data);
       ipcRenderer.on('security:lock', listener);

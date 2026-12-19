@@ -8,3 +8,7 @@ coverage/
 # Cloudflare WARP binaries are platform/vendor assets and should not be committed.
 resources/warp/**/warp-cli*
 resources/warp/**/warp-svc*
+
+.runtime/
+test-results/
+playwright-report/

@@ -1,7 +1,7 @@
 {
   "name": "ram-browser",
   "version": "0.1.0",
-  "description": "Browse freely. Leave nothing behind.",
+  "description": "A desktop browser with isolated sessions and scheduled cleanup.",
   "main": "src/main/index.js",
   "author": "Ram Browser",
   "private": true,
@@ -16,7 +16,9 @@
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
     "dist:linux": "electron-builder --linux",
-    "smoke": "node scripts/smoke-check.js"
+    "smoke": "node scripts/smoke-check.js",
+    "setup:vpn": "node scripts/setup-cyberghost.js",
+    "test:vpn": "node scripts/check-cyberghost.js"
   },
   "keywords": [
     "electron",
@@ -25,12 +27,18 @@
     "ram-browser"
   ],
   "devDependencies": {
-    "@playwright/test": "^1.59.1",
-    "electron": "^41.3.0",
-    "electron-builder": "^26.0.0",
-    "playwright-electron": "^0.5.0"
+    "@playwright/test": "^1.66.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
-    "argon2": "^0.44.0"
+    "argon2": "^0.44.0",
+    "playwright-core": "1.66.1",
+    "tldts": "^7.6.9"
+  },
+  "overrides": {
+    "tar": "8.1.10",
+    "semver@7.7.4": "7.8.6",
+    "minimatch@>=7 <11.0.8": "11.0.19"
   }
 }

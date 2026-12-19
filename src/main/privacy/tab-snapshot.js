@@ -6,7 +6,7 @@
  * Saves the current set of open tabs (URL, title, pinned, container) to an
  * AES-256-GCM encrypted file under the active profile directory.
  *
- * The snapshot is read on startup so tabs are restored after a wipe cycle.
+ * The snapshot is read on startup unless a wipe removed it.
  * It is written on every tab change but debounced to avoid I/O thrashing.
  *
  * File location:
@@ -69,10 +69,8 @@ class TabSnapshotManager {
    */
   write(tabs, activeIndex = 0) {
     if (this._debounceTimer) clearTimeout(this._debounceTimer);
-    this._debounceTimer = setTimeout(() => {
-      this.writeDirect(tabs, activeIndex).catch(() => {});
-      this._debounceTimer = null;
-    }, DEBOUNCE_MS);
+    this._queued = {tabs, activeIndex};
+    this._debounceTimer = setTimeout(() => this.flush().catch(() => {}), DEBOUNCE_MS);
   }
 
   /**
@@ -95,19 +93,33 @@ class TabSnapshotManager {
     }
   }
 
+  // On normal shutdown commit the last tab change without waiting for the
+  // debounce. On wipe discard it instead. Serialize writes to the same .tmp.
+  async flush() {
+    clearTimeout(this._debounceTimer);
+    this._debounceTimer = null;
+    const queued = this._queued;
+    this._queued = null;
+    if (queued) {
+      this._pending = Promise.resolve(this._pending).catch(() => {}).then(() =>
+        this.writeDirect(queued.tabs, queued.activeIndex));
+    }
+    await this._pending;
+  }
+
+  async settle() {
+    this._queued = null;
+    clearTimeout(this._debounceTimer);
+    this._debounceTimer = null;
+    await this._pending?.catch(() => {});
+  }
+
   /**
    * Delete the snapshot file (called on panic / manual wipe).
    */
   async clear() {
-    try {
-      await fs.unlink(this._snapshotPath);
-    } catch {
-      // File may not exist
-    }
-    // Also remove any stale .tmp
-    try {
-      await fs.unlink(this._snapshotPath + '.tmp');
-    } catch {}
+    await this.settle();
+    await clearSnapshotFiles(this._dir);
   }
 
   /**
@@ -142,4 +154,9 @@ function createSnapshotManager(profileDir, key) {
   return new TabSnapshotManager(profileDir, key || generateKey());
 }
 
-module.exports = { TabSnapshotManager, createSnapshotManager };
+async function clearSnapshotFiles(dir) {
+  const file = path.join(dir, SNAPSHOT_FILENAME);
+  await Promise.all([file, file + '.tmp'].map(name => fs.rm(name, { force: true })));
+}
+
+module.exports = { TabSnapshotManager, createSnapshotManager, clearSnapshotFiles };

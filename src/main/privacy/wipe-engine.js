@@ -4,7 +4,7 @@
  * 24-hour wipe engine for Ram Browser.
  *
  * Each profile has an independent countdown timer. When the timer fires:
- *  1. Tab snapshot is saved (if rememberTabs is enabled).
+ *  1. The app closes live tabs and removes the active tab snapshot.
  *  2. All Electron session storage for the profile's containers is cleared.
  *  3. The renderer is notified so it can reload the tab shell.
  *  4. The timer is rescheduled.
@@ -85,7 +85,8 @@ class WipeEngine extends EventEmitter {
   async wipeNow(profileUuid, partitions) {
     this.cancel(profileUuid); // cancel any scheduled timer first
     this.emit('before-wipe', { profileUuid });
-    await this._clearSessions(partitions);
+    try { await this._clearSessions(partitions); }
+    catch (error) { this.emit('wipe-failed', {profileUuid}); throw error; }
     this.emit('wiped', { profileUuid, timestamp: Date.now() });
   }
 
@@ -105,17 +106,18 @@ class WipeEngine extends EventEmitter {
   // ── private ─────────────────────────────────────────────────────────────────
 
   async _run(profileUuid, partitions, intervalMs) {
-    this._timers.delete(profileUuid);
-
-    this.emit('before-wipe', { profileUuid });
-    await this._clearSessions(partitions);
-    this.emit('wiped', { profileUuid, timestamp: Date.now() });
-
-    // Reschedule
-    this.schedule(profileUuid, partitions, intervalMs);
+    const entry = this._timers.get(profileUuid);
+    this.emit('before-wipe', {profileUuid});
+    try {
+      await this._clearSessions(partitions);
+      this.emit('wiped', {profileUuid, timestamp:Date.now()});
+    } catch { this.emit('wipe-failed', {profileUuid}); }
+    // Don't revive a timer cancelled by a profile switch during the wipe.
+    if (this._timers.get(profileUuid) === entry) this.schedule(profileUuid, partitions, intervalMs);
   }
 
   async _clearSessions(partitions) {
+    if (this.clearManaged) return this.clearManaged();
     const storageTypes = [
       'cookies',
       'filesystem',

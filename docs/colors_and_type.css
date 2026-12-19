@@ -1,319 +1,42 @@
-/* ════════════════════════════════════════════════════════════════
-   RAM Browser — Design Tokens
-   Source of truth for color, type, radii, shadow, easing, spacing.
-   ════════════════════════════════════════════════════════════════ */
-
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap");
-
 :root {
-  /* ── Color: dark palette (default) ─────────────────────────── */
-  --bg:               #1c1c1e;
-  --glass:            rgba(28, 28, 30, 0.82);
-  --glass-hi:         rgba(255, 255, 255, 0.06);
-  --glass-border:     rgba(255, 255, 255, 0.10);
-  --surface:          rgba(44, 44, 46, 0.90);
-  --surface-2:        rgba(58, 58, 60, 0.82);
-  --hover:            rgba(255, 255, 255, 0.07);
-
-  /* Text scale */
-  --text:             #f5f5f7;
-  --text-2:           rgba(245, 245, 247, 0.68);
-  --text-3:           rgba(245, 245, 247, 0.40);
-  --text-on-accent:   #ffffff;
-
-  /* Brand — ash neutral (no chromatic accent) */
-  --accent:           #b8b8be;          /* ash light — primary brand tone */
-  --accent-deep:      #6e6e74;          /* ash deep — logo gradient end */
-  --accent-s:         rgba(184, 184, 190, 0.18);
-  --ash-50:           #f3f3f4;
-  --ash-100:          #d8d8dc;
-  --ash-200:          #b8b8be;
-  --ash-300:          #8e8e94;
-  --ash-400:          #6e6e74;
-  --ash-500:          #4a4a4f;
-  --ash-600:          #2e2e32;
-
-  /* Status colors (macOS system) */
-  --green:            #30d158;
-  --yellow:           #ffd60a;
-  --red:              #ff453a;
-  --blue:             #0a84ff;
-
-  /* Container colors (functional, not brand) */
-  --c-default:        #8e8e93;
-  --c-work:           #0a84ff;
-  --c-social:         #30d158;
-  --c-finance:        #ff453a;
-  --c-research:       #ffd60a;
-
-  /* ── Type ──────────────────────────────────────────────────── */
-  --font:  -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
-  --mono:  "SF Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
-
-  /* Type scale (px). Ramp is conservative; chrome lives at 11–13. */
-  --t-10:  10px;     /* meta, monospace status */
-  --t-11:  11px;     /* kickers, micro labels */
-  --t-12:  12px;     /* secondary UI */
-  --t-13:  13px;     /* body / chrome default */
-  --t-15:  15px;     /* sub-heading */
-  --t-18:  18px;     /* H3 / panel title */
-  --t-20:  20px;     /* H2 / hero title */
-  --t-22:  22px;     /* H1 / settings heading */
-  --t-32:  32px;     /* display */
-
-  /* Line heights */
-  --lh-tight: 1.25;
-  --lh-body:  1.5;
-  --lh-lax:   1.6;
-
-  /* Letter spacing */
-  --ls-kicker: 0.06em;
-  --ls-eyebrow: 0.08em;
-  --ls-tight:  -0.005em;
-
-  /* Weights */
-  --w-regular:   400;
-  --w-medium:    500;
-  --w-semibold:  600;
-  --w-bold:      700;
-  --w-heavy:     750;
-
-  /* ── Spacing (4-base) ──────────────────────────────────────── */
-  --s-1:  4px;
-  --s-2:  8px;
-  --s-3:  12px;
-  --s-4:  16px;
-  --s-5:  20px;
-  --s-6:  24px;
-  --s-7:  28px;
-  --s-8:  32px;
-  --s-10: 40px;
-  --s-12: 48px;
-
-  /* ── Radii ─────────────────────────────────────────────────── */
-  --r-sm:    6px;
-  --r-md:    10px;
-  --r-lg:    14px;
-  --r-xl:    20px;
-  --r-full:  9999px;
-
-  /* ── Elevation ─────────────────────────────────────────────── */
-  --shadow-sm: 0 8px 24px rgba(0,0,0,0.40),  0 0 0 1px rgba(255,255,255,0.07);
-  --shadow:    0 20px 60px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.08);
-
-  /* ── Motion ────────────────────────────────────────────────── */
-  --ease:      cubic-bezier(0.16, 1, 0.3, 1);
-  --d-fast:    130ms;
-  --d-base:    180ms;
-  --d-slow:    240ms;
-
-  /* ── Liquid Glass primitives ───────────────────────────────────
-     Apple Tahoe-style: heavy backdrop blur + saturation boost,
-     paired with a top specular sheen and inner highlight stroke.
-     ─────────────────────────────────────────────────────────── */
-  --blur-chrome:   blur(28px) saturate(180%);
-  --blur-popover:  blur(36px) saturate(200%);
-  --blur-overlay:  blur(48px) saturate(170%);
-  --blur-lock:     blur(60px);
-
-  /* Glass surface fills (translucent) */
-  --glass-1:       rgba(28, 28, 30, 0.55);   /* lightest — toolbars over content */
-  --glass-2:       rgba(28, 28, 30, 0.72);   /* sidebars / popovers */
-  --glass-3:       rgba(28, 28, 30, 0.86);   /* modals / lock */
-
-  /* Specular highlights for the top edge of glass surfaces */
-  --sheen-top:     linear-gradient(180deg, rgba(255,255,255,0.18) 0%, rgba(255,255,255,0.04) 28%, rgba(255,255,255,0) 60%);
-  --sheen-strong:  linear-gradient(180deg, rgba(255,255,255,0.32) 0%, rgba(255,255,255,0.06) 35%, rgba(255,255,255,0) 70%);
-
-  /* Inner / outer hairline strokes used together for "etched glass" */
-  --rim-light:     inset 0 1px 0 rgba(255,255,255,0.14);
-  --rim-dark:      inset 0 -1px 0 rgba(0,0,0,0.35);
-  --rim-edge:      inset 0 0 0 1px rgba(255,255,255,0.06);
-
-  /* Ambient color cast bled in from page content behind the glass.
-     Apply as a low-opacity gradient on top of the blur to fake
-     content-color refraction. */
-  --refract:       linear-gradient(135deg, rgba(255,255,255,0.04), rgba(0,0,0,0) 60%);
-
-  /* ── Heights of fixed chrome ───────────────────────────────── */
-  --h-toolbar:   38px;
-  --h-tabbar:    36px;
-  --h-statusbar: 24px;
-  --h-tab:       28px;
-  --h-urlcap:    26px;
+  color-scheme: light dark;
+  --paper:#f7f7f2;
+  --ink:#192d28;
+  --muted:#425950;
+  --accent:#216755;
+  --rule:#d7ded8;
+  font: 17px/1.55 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color:var(--ink);
+  background:var(--paper);
 }
-
-/* Light theme */
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg:           #f2f2f7;
-    --glass:        rgba(255, 255, 255, 0.78);
-    --glass-hi:     rgba(255, 255, 255, 0.55);
-    --glass-border: rgba(0, 0, 0, 0.08);
-    --surface:      rgba(255, 255, 255, 0.90);
-    --surface-2:    rgba(240, 240, 245, 0.90);
-    --hover:        rgba(0, 0, 0, 0.05);
-
-    --text:           #1c1c1e;
-    --text-2:         rgba(28, 28, 30, 0.65);
-    --text-3:         rgba(28, 28, 30, 0.38);
-    --text-on-accent: #ffffff;
-
-    --shadow-sm: 0 8px 24px rgba(0,0,0,0.10), 0 0 0 1px rgba(0,0,0,0.05);
-    --shadow:    0 20px 60px rgba(0,0,0,0.15), 0 0 0 1px rgba(0,0,0,0.06);
-  }
+@media (prefers-color-scheme:dark) {
+  :root {--paper:#171e22;--ink:#e7edec;--muted:#bcc9ca;--accent:#8cd2bb;--rule:#344349}
 }
-
-/* ════════════════════════════════════════════════════════════════
-   Liquid Glass surface classes
-   Use on chrome elements (toolbars, popovers, panels, lock cards).
-   Stack: blur + translucent fill + refraction tint + specular sheen
-          + inner rim highlights.
-   ════════════════════════════════════════════════════════════════ */
-
-.glass {
-  position: relative;
-  background-color: var(--glass-1);
-  background-image: var(--refract);
-  backdrop-filter: var(--blur-chrome);
-  -webkit-backdrop-filter: var(--blur-chrome);
-  box-shadow: var(--rim-light), var(--rim-edge);
-  border: 1px solid var(--glass-border);
-}
-
-.glass::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  background: var(--sheen-top);
-  mix-blend-mode: screen;
-  opacity: 0.9;
-}
-
-.glass-popover {
-  background-color: var(--glass-2);
-  background-image: var(--refract);
-  backdrop-filter: var(--blur-popover);
-  -webkit-backdrop-filter: var(--blur-popover);
-  box-shadow: var(--shadow), var(--rim-light);
-  border: 1px solid var(--glass-border);
-}
-
-.glass-modal {
-  background-color: var(--glass-3);
-  backdrop-filter: var(--blur-overlay);
-  -webkit-backdrop-filter: var(--blur-overlay);
-  box-shadow: var(--shadow), var(--rim-light);
-  border: 1px solid var(--glass-border);
-}
-
-/* ════════════════════════════════════════════════════════════════
-   Semantic typography classes
-   ════════════════════════════════════════════════════════════════ */
-
-.t-display {
-  font-family: var(--font);
-  font-size: var(--t-32);
-  font-weight: var(--w-bold);
-  line-height: var(--lh-tight);
-  letter-spacing: var(--ls-tight);
-  color: var(--text);
-}
-
-.t-h1 {
-  font-family: var(--font);
-  font-size: var(--t-22);
-  font-weight: var(--w-bold);
-  line-height: var(--lh-tight);
-  color: var(--text);
-}
-
-.t-h2 {
-  font-family: var(--font);
-  font-size: var(--t-20);
-  font-weight: var(--w-bold);
-  line-height: 1.3;
-  color: var(--text);
-}
-
-.t-h3 {
-  font-family: var(--font);
-  font-size: var(--t-15);
-  font-weight: var(--w-semibold);
-  line-height: 1.35;
-  color: var(--text);
-}
-
-.t-body {
-  font-family: var(--font);
-  font-size: var(--t-13);
-  font-weight: var(--w-regular);
-  line-height: var(--lh-body);
-  color: var(--text);
-}
-
-.t-body-2 {
-  font-family: var(--font);
-  font-size: var(--t-13);
-  font-weight: var(--w-regular);
-  line-height: var(--lh-body);
-  color: var(--text-2);
-}
-
-.t-secondary {
-  font-family: var(--font);
-  font-size: var(--t-12);
-  font-weight: var(--w-regular);
-  line-height: 1.4;
-  color: var(--text-2);
-}
-
-.t-caption {
-  font-family: var(--font);
-  font-size: var(--t-11);
-  font-weight: var(--w-regular);
-  line-height: 1.4;
-  color: var(--text-3);
-}
-
-.t-kicker {
-  font-family: var(--font);
-  font-size: var(--t-11);
-  font-weight: var(--w-heavy);
-  text-transform: uppercase;
-  letter-spacing: var(--ls-eyebrow);
-  color: var(--accent);
-}
-
-.t-eyebrow {
-  font-family: var(--font);
-  font-size: var(--t-10);
-  font-weight: var(--w-heavy);
-  text-transform: uppercase;
-  letter-spacing: var(--ls-eyebrow);
-  color: var(--text-3);
-}
-
-.t-mono {
-  font-family: var(--mono);
-  font-size: var(--t-10);
-  font-weight: var(--w-regular);
-  color: var(--text-3);
-}
-
-.t-mono-readout {
-  font-family: var(--mono);
-  font-size: var(--t-12);
-  font-weight: var(--w-medium);
-  color: var(--text);
-  font-feature-settings: "tnum";
-}
-
-.t-button {
-  font-family: var(--font);
-  font-size: var(--t-12);
-  font-weight: var(--w-medium);
-  letter-spacing: 0;
+body {max-width:1100px;margin:auto;padding:0 6vw}
+header, footer, nav, strong {display:flex;align-items:center;justify-content:space-between;gap:1.6rem}
+header, footer {padding:1.5rem 0;font-size:.93rem}
+strong {gap:.6rem;letter-spacing:-.03em;font-size:1.07rem}
+svg {width:2rem;color:var(--accent)}
+a {color:var(--accent);text-underline-offset:4px;text-decoration:none;font-weight:550}
+a:hover {text-decoration:underline}
+p {margin:0;color:var(--muted);text-wrap:pretty}
+small {color:var(--accent);font-weight:600}
+.intro, article {display:grid;grid-template-columns:1.45fr 1fr;align-items:end;gap:7%}
+.intro {padding:clamp(2.5rem,7vw,6rem) 0 3.4rem}
+h1,h2,h3 {margin:0;line-height:1.04;letter-spacing:-.05em;font-weight:580}
+h1 {font-size:clamp(2.7rem,6.2vw,4.9rem);margin-top:1rem;text-wrap:balance}
+.button {display:inline-flex;gap:1.25rem;margin-top:1.3rem;padding:.66rem 1.1rem;color:var(--paper);background:var(--accent);border-radius:.5rem;font-size:.93rem}
+img {display:block;width:100%;height:auto;border-radius:1.2vw;box-shadow:0 0 0 1px var(--rule),0 18px 55px #0b291916}
+#privacy {margin:6rem 0 3rem}
+h2 {font-size:clamp(2rem,4vw,3.2rem);margin-bottom:2rem}
+article, footer {border-top:1px solid var(--rule)}
+article {padding:1.6rem 0;align-items:start;grid-template-columns:1fr 2fr}
+h3 {font-size:1.24rem;letter-spacing:-.03em;line-height:1.3}
+@media(max-width:740px) {
+  :root {font-size:16px}
+  .intro, article {grid-template-columns:1fr;gap:1rem}
+  header, footer, nav {gap:.85rem;flex-wrap:wrap;font-size:.85rem}
+  #privacy {margin-top:3rem}
+  .intro {padding-bottom:2rem}
+  strong {font-size:1rem}
 }

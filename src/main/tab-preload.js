@@ -1,41 +1,8 @@
 'use strict';
-
-/**
- * tab-preload.js — injected into every WebContentsView (browser tab).
- *
- * Responsibilities:
- *  1. Override window.Notification to prefix title with the active profile name.
- *  2. Strip the `tag` field from notifications to prevent cross-tab fingerprinting.
- *  3. Fingerprint hardening: canvas noise, audio noise, font enumeration block,
- *     hardware concurrency spoof, device memory spoof.
- *
- * With contextIsolation=true the preload runs in an ISOLATED world — patching
- * globals here is invisible to page scripts. All patches are therefore injected
- * into the MAIN world via webFrame.executeJavaScript, which runs before any
- * page script because the preload completes before document parsing begins.
- *
- * The profile label is fetched synchronously over IPC at preload time
- * (ipcRenderer.sendSync is available in sandboxed preloads), fixing the old
- * race where the label was injected at dom-ready — after this file had
- * already read it.
- */
-
-const { ipcRenderer, webFrame } = require('electron');
-
-let profileLabel = '';
-try {
-  profileLabel = ipcRenderer.sendSync('tabs:get-profile-label') || '';
-} catch {
-  profileLabel = '';
-}
-
+// Best-effort page API mitigations. No profile, keys or IPC bridge in page code.
+const { webFrame } = require('electron');
 const MAIN_WORLD_PATCHES = `(() => {
   'use strict';
-
-  // Live profile label — main process updates this on profile switch via
-  // executeJavaScript, and the Notification patch reads it at call time.
-  window.__RAM_PROFILE_LABEL__ = ${JSON.stringify(profileLabel)};
-
   // ── Fingerprint hardening ─────────────────────────────────────────────────
 
   // 1. Canvas noise — imperceptible per-session noise on pixel reads so
@@ -103,33 +70,6 @@ const MAIN_WORLD_PATCHES = `(() => {
     }
   } catch {}
 
-  // ── Notification patch ────────────────────────────────────────────────────
-  // Always strip \`tag\` (cross-tab fingerprinting vector); prefix the title
-  // with the profile label when one is set.
-  try {
-    const OriginalNotification = window.Notification;
-    if (OriginalNotification) {
-      function PatchedNotification(title, options = {}) {
-        const label = window.__RAM_PROFILE_LABEL__ || '';
-        const prefixedTitle = label ? '[' + label + '] ' + title : title;
-        const { tag: _tag, ...safeOptions } = options;
-        return new OriginalNotification(prefixedTitle, safeOptions);
-      }
-
-      PatchedNotification.prototype = OriginalNotification.prototype;
-      Object.defineProperties(PatchedNotification, {
-        permission:        { get: () => OriginalNotification.permission },
-        requestPermission: { value: (...args) => OriginalNotification.requestPermission(...args) },
-        maxActions:        { get: () => OriginalNotification.maxActions }
-      });
-
-      Object.defineProperty(window, 'Notification', {
-        configurable: true,
-        writable: true,
-        value: PatchedNotification
-      });
-    }
-  } catch {}
 })();`;
 
 webFrame.executeJavaScript(MAIN_WORLD_PATCHES).catch(() => {});

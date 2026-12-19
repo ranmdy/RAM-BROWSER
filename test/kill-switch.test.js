@@ -1,214 +1,89 @@
 'use strict';
 
-/**
- * Kill-switch invariant tests.
- *
- * These tests verify that the request interceptor in configureSession() behaves
- * correctly:
- *   - When RAM_REQUIRE_VPN=1 and no proxy URL: remote network requests are cancelled
- *   - Local addresses are always allowed
- *   - Tracking params are stripped via redirect
- *   - Finance container third-party scripts are blocked
- *
- * We test the interceptor logic directly without Electron.
- */
-
-const { describe, it, before, after } = require('node:test');
+const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const { routeStatus, evaluateRequest } = require('../src/main/privacy/request-policy');
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-const { sanitiseUrl, isLocalAddress, isTrackingParam } = require('../src/shared/link-sanitiser');
-
-function isNetworkRequest(url) {
-  try {
-    const { protocol } = new URL(url);
-    return ['http:', 'https:', 'ws:', 'wss:'].includes(protocol);
-  } catch {
-    return false;
-  }
+function request(url, policy = {}, details = {}) {
+  return evaluateRequest({ url, method: 'GET', resourceType: 'mainFrame', ...details }, {
+    trackerBlockEnabled: true, linkSanitiserEnabled: true, redirectBlockEnabled: true,
+    ...policy
+  });
 }
 
-/**
- * Simulates the webRequest.onBeforeRequest logic from index.js (without Electron).
- * @param {object} opts
- * @param {boolean} opts.requireWarp
- * @param {boolean} opts.hasProxy
- * @param {boolean} opts.isFinance
- * @param {string} opts.url
- * @param {string} [opts.referrer]
- * @returns {'cancel'|'redirect'|'allow'} and redirectURL if redirect
- */
-function simulateInterceptor({ requireWarp, hasProxy, isFinance, url, referrer = '' }) {
-  // Kill switch
-  if (requireWarp && !hasProxy && isNetworkRequest(url) && !isLocalAddress(url)) {
-    return { action: 'cancel' };
+describe('Route enforcement', () => {
+  const idle = { ghost: { phase: 'idle' }, proxyUrl: '', requireProxy: true };
+  const blocked = routeStatus(idle);
+  for (const scheme of ['http', 'https', 'ws', 'wss']) {
+    it('blocks remote ' + scheme + ' without a required proxy', () => {
+      assert.equal(request(scheme + '://example.com/page', blocked).cancel, true);
+    });
   }
-
-  // Finance container: block third-party scripts
-  if (isFinance) {
-    try {
-      if (/\.js(\?|$)/i.test(url)) {
-        const reqHost = new URL(url).hostname;
-        const refHost = referrer ? new URL(referrer).hostname : reqHost;
-        const baseDomain = (h) => h.split('.').slice(-2).join('.');
-        if (baseDomain(reqHost) !== baseDomain(refHost)) {
-          return { action: 'cancel' };
-        }
-      }
-    } catch { /* not a valid URL, allow */ }
+  for (const host of ['localhost', '127.0.0.1', 'office-wifi.local']) {
+    it('allows local ' + host + ' without a required proxy', () => {
+      assert.equal(request('http://' + host + ':8080/', blocked).cancel, false);
+    });
   }
-
-  // Link sanitiser
-  const cleanedUrl = sanitiseUrl(url);
-  let normalizedOriginal;
-  try { normalizedOriginal = new URL(url).href; } catch { normalizedOriginal = url; }
-  if (cleanedUrl !== normalizedOriginal) {
-    return { action: 'redirect', redirectURL: cleanedUrl };
-  }
-
-  return { action: 'allow' };
-}
-
-// ── Kill switch tests ─────────────────────────────────────────────────────────
-
-describe('Kill switch (RAM_REQUIRE_VPN=1, no proxy)', () => {
-  it('cancels remote HTTP requests', () => {
-    const result = simulateInterceptor({
-      requireWarp: true, hasProxy: false, isFinance: false,
-      url: 'https://example.com/page'
-    });
-    assert.equal(result.action, 'cancel');
+  it('allows an applied proxy or explicit direct mode', () => {
+    for (const overrides of [{ proxyUrl: 'http://127.0.0.1:8080' }, { requireProxy: false }]) {
+      assert.equal(request('https://example.com/', routeStatus({ ...idle, ...overrides })).cancel, false);
+    }
   });
-
-  it('cancels remote HTTPS requests', () => {
-    const result = simulateInterceptor({
-      requireWarp: true, hasProxy: false, isFinance: false,
-      url: 'https://tracker.example/pixel.gif'
-    });
-    assert.equal(result.action, 'cancel');
+  it('blocks remote requests during changes, routing errors or helper failure', () => {
+    for (const overrides of [{ changingRoute: true }, { routingError: true }, { ghost: { phase: 'failed' } }]) {
+      const route = routeStatus({ ...idle, requireProxy: false, ...overrides });
+      assert.equal(request('https://example.com/', route).cancel, true);
+    }
   });
-
-  it('allows local loopback even with kill switch on', () => {
-    const result = simulateInterceptor({
-      requireWarp: true, hasProxy: false, isFinance: false,
-      url: 'http://localhost:3000/api'
-    });
-    assert.equal(result.action, 'allow');
-  });
-
-  it('allows 127.x.x.x even with kill switch on', () => {
-    const result = simulateInterceptor({
-      requireWarp: true, hasProxy: false, isFinance: false,
-      url: 'http://127.0.0.1:8080/health'
-    });
-    assert.equal(result.action, 'allow');
-  });
-
-  it('allows *.local mDNS addresses even with kill switch on', () => {
-    const result = simulateInterceptor({
-      requireWarp: true, hasProxy: false, isFinance: false,
-      url: 'http://office-wifi.local:5000/api'
-    });
-    assert.equal(result.action, 'allow');
-  });
-
-  it('does NOT cancel when proxy is configured', () => {
-    const result = simulateInterceptor({
-      requireWarp: true, hasProxy: true, isFinance: false,
-      url: 'https://example.com/page'
-    });
-    assert.notEqual(result.action, 'cancel');
-  });
-
-  it('does NOT cancel when kill switch is off', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: false,
-      url: 'https://example.com/page'
-    });
-    assert.notEqual(result.action, 'cancel');
+  it('suspends even loopback on reset or route mismatch', () => {
+    assert.equal(request('http://localhost/', { suspend: true }).cancel, true);
   });
 });
 
-// ── Link sanitiser integration ────────────────────────────────────────────────
-
-describe('Kill switch: link sanitiser integration', () => {
-  it('redirects URLs with tracking params', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: false,
-      url: 'https://example.com/?utm_source=email&article=123'
-    });
-    assert.equal(result.action, 'redirect');
-    assert.ok(result.redirectURL.includes('article=123'));
-    assert.ok(!result.redirectURL.includes('utm_source'));
+describe('Navigation filtering', () => {
+  it('strips tracking parameters while preserving content parameters', () => {
+    const result = request('https://example.com/?utm_source=email&article=123&fbclid=XYZ');
+    assert.deepEqual(result, { redirectURL: 'https://example.com/?article=123', sanitised: true });
   });
-
-  it('allows clean URLs without modification', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: false,
-      url: 'https://example.com/article?id=42'
-    });
-    assert.equal(result.action, 'allow');
+  it('allows clean URLs without cosmetic redirects', () => {
+    assert.equal(request('https://example.com').cancel, false);
   });
-
-  it('strips fbclid and allows remaining params', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: false,
-      url: 'https://shop.example.com/?fbclid=XYZ&product=shoes&color=red'
-    });
-    assert.equal(result.action, 'redirect');
-    assert.ok(!result.redirectURL.includes('fbclid'));
-    assert.ok(result.redirectURL.includes('product=shoes'));
-    assert.ok(result.redirectURL.includes('color=red'));
+  it('leaves POST requests and subresources unchanged', () => {
+    for (const details of [{ method: 'POST' }, { resourceType: 'image' }]) {
+      assert.equal(request('https://example.com/?utm_source=email', {}, details).cancel, false);
+    }
+  });
+  it('obeys the tracker switch independently of parameter stripping', () => {
+    const url = 'https://ad.doubleclick.net/';
+    assert.equal(request(url).cancel, true);
+    assert.equal(request(url, { trackerBlockEnabled: false }).cancel, false);
+  });
+  it('upgrades remote HTTP only after checking route enforcement', () => {
+    const policy = { httpsOnlyEnabled: true };
+    assert.equal(request('http://example.com/', policy).redirectURL, 'https://example.com/');
+    assert.equal(request('http://localhost/', policy).cancel, false);
+    assert.equal(request('http://example.com/', { ...policy, blocked: true }).cancel, true);
   });
 });
-
-// ── Finance container hardening ───────────────────────────────────────────────
 
 describe('Finance container hardening', () => {
-  it('blocks third-party JS from a different domain', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: true,
-      url: 'https://cdn.tracking.com/analytics.js',
-      referrer: 'https://mybank.com/dashboard'
-    });
-    assert.equal(result.action, 'cancel');
+  const finance = { isFinance: true };
+  const script = { resourceType: 'script', referrer: 'https://mybank.co.uk/dashboard' };
+  it('blocks third-party scripts even without a .js suffix', () => {
+    assert.equal(request('https://other.co.uk/assets', finance, script).cancel, true);
   });
-
-  it('allows first-party JS on the same domain', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: true,
-      url: 'https://mybank.com/assets/app.js',
-      referrer: 'https://mybank.com/dashboard'
-    });
-    assert.equal(result.action, 'allow');
+  it('separates tenants on private suffixes', () => {
+    const details = { ...script, referrer: 'https://bank.github.io/' };
+    assert.equal(request('https://other.github.io/app.js', finance, details).cancel, true);
   });
-
-  it('allows first-party JS from a subdomain of the same base domain', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: true,
-      url: 'https://static.mybank.com/app.js',
-      referrer: 'https://mybank.com/dashboard'
-    });
-    assert.equal(result.action, 'allow');
+  it('allows same-site scripts including subdomains', () => {
+    for (const host of ['mybank.co.uk', 'static.mybank.co.uk']) {
+      assert.equal(request('https://' + host + '/app.js', finance, script).cancel, false);
+    }
   });
-
-  it('allows non-JS resources in finance container (images, CSS, etc.)', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: false, isFinance: true,
-      url: 'https://cdn.tracking.com/logo.png',
-      referrer: 'https://mybank.com/dashboard'
-    });
-    // Images are not blocked by the third-party JS rule
-    assert.notEqual(result.action, 'cancel');
-  });
-
-  it('blocks third-party JS even with kill switch off', () => {
-    const result = simulateInterceptor({
-      requireWarp: false, hasProxy: true, isFinance: true,
-      url: 'https://evil.tracker/track.js',
-      referrer: 'https://mybank.com/'
-    });
-    assert.equal(result.action, 'cancel');
+  it('allows cross-site images and scripts outside Finance', () => {
+    const url = 'https://other.co.uk/app.js';
+    assert.equal(request(url, finance, { ...script, resourceType: 'image' }).cancel, false);
+    assert.equal(request(url, {}, script).cancel, false);
   });
 });

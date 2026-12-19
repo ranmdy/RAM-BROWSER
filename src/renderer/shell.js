@@ -1,0 +1,128 @@
+'use strict';
+
+function refreshSearch() {
+  const key = loadSettings().searchEngine || 'ddg';
+  const engine = $('#sSearchEngine option[value="'+key+'"]')?.textContent || 'DuckDuckGo';
+  $('#dashboardSearch').placeholder = 'Search ' + engine + ' or enter an address';
+}
+
+// Native page views are drawn above HTML. Watch all modal boundaries so a
+// resize or a focus event cannot put the page over a permission or PIN prompt.
+const overlays = ['loadFailure','settingsView','privacyPanel','tabContextMenu','focusBlurOverlay','pinOverlay',
+  'newProfileOverlay','unlockHiddenOverlay','screenshotPreview','screenshotOverlay'];
+function overlayOpen() {
+  return overlays.some(id => document.getElementById(id)?.getClientRects().length);
+}
+
+function initShell() {
+  drawRange();
+  const sync = new MutationObserver(() => {
+    $('.app').inert = $('#pinOverlay').classList.contains('show');
+    if (overlayOpen()) hideAllTabViews();
+    else if (activeTab()?.url && hasBridge) phantom.tabViews.show(activeTabId,getContentBounds());
+  });
+  for (const id of overlays) sync.observe(document.getElementById(id),{attributes:true,attributeFilter:['class','style','hidden']});
+  for (const el of $$('[data-tip]')) {
+    el.title = el.dataset.tip;
+    el.setAttribute('aria-label',el.title);
+  }
+  for (const el of $$('.settings-nav-item,.pp-item,.vault-state-option,.ctx-item,#closePin')) {
+    el.role = 'button';
+    el.tabIndex = 0;
+    el.onkeydown = e => { if (['Enter',' '].includes(e.key)) { e.preventDefault(); el.click(); } };
+  }
+  for (const el of $$('.s-toggle input,.s-select')) {
+    const title = el.closest('.s-row')?.querySelector('strong')?.textContent;
+    if (title) el.setAttribute('aria-label', title);
+  }
+  for (const key of Object.keys(partitionByContainer)) {
+    const name = key[0].toUpperCase()+key.slice(1);
+    $('#cookieTarget').add(new Option(name,key));
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.dataset.space = key;
+    button.style.setProperty('--tint','var(--c-'+key+')');
+    button.onclick = () => {
+      const tab = activeTab();
+      if (!tab || tab.url) return;
+      tab.container = key;
+      renderTab(tab);
+      updateToolbarForTab(tab);
+      snapshotTabs();
+      $('#dashboardSearch').focus();
+    };
+    $('#spaces').append(button);
+  }
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape') { closeAllPopovers(); hideTabContextMenu(); }
+  });
+  $('#profileChip').onclick = e => { e.stopPropagation(); $('#btnPrivacy').click(); };
+  $('#btnVpn').onclick = () => { openSettings(); $('[data-section="vpn"]').click(); };
+  $('#importCookies').onclick = async e => {
+    const button = e.currentTarget;
+    const result = $('#importResult');
+    button.disabled = true;
+    result.textContent = '';
+    try {
+      const r = await phantom.cookies.import($('#cookieTarget').value);
+      if (!r.canceled) result.textContent = r.error || r.imported + ' imported · ' + r.skipped + ' skipped. Reload open sites to use new cookies.';
+    } catch { result.textContent = 'Import failed. Check your file and try again.'; }
+    finally { button.disabled = false; }
+  };
+  if (!hasBridge) return;
+  const toggle = $('#engineToggle');
+  const locations = $('#engineCountry');
+  function renderEngine(state) {
+    const {available,phase,country,countries} = state;
+    const active = phase === 'connected';
+    const busy = phase === 'connecting' || phase === 'disconnecting';
+    const blocked = phase === 'blocked';
+    if (!locations.length) for (const name of countries) locations.add(new Option(name,name));
+    if (country) locations.value = country;
+    locations.disabled = !available || active || busy;
+    $('#engineCleanup').hidden = !state.cleanupFailed;
+    $('#engineReset').hidden = !blocked;
+    $('#engineReset').textContent = $('#sRequireVpn').checked ? 'Reset VPN' : 'Use direct connection';
+    toggle.disabled = busy || (!available && !active);
+    toggle.textContent = active ? 'Disconnect' : blocked ? 'Retry' : busy ? 'Please wait…' : 'Connect';
+    toggle.dataset.phase = phase;
+    toggle.classList.toggle('danger',active);
+    toggle.classList.toggle('primary',!active);
+    $('#btnVpn').dataset.phase = phase;
+    $('#btnVpn span').textContent = active ? 'VPN on' : 'VPN';
+    $('#btnVpn').title = active ? 'CyberGhost · '+country : 'CyberGhost VPN';
+    $('#btnVpn').setAttribute('aria-label',$('#btnVpn').title);
+    for (const control of ['#sProxyUrl','#sVpnConnect','#sVpnDisconnect','#sTorEnabled']) {
+      $(control).disabled = phase !== 'idle';
+    }
+    $('#engineState').textContent = !available ? 'CyberGhost engine missing' :
+      active ? 'CyberGhost · '+country : blocked ? 'Connection stopped · Network blocked' :
+      busy ? (phase === 'connecting' ? 'Connecting to '+country+'…' : 'Disconnecting…') : 'Disconnected';
+    $('#engineHelp').textContent = !available ? 'Run npm run setup:vpn on Apple Silicon to install the engine.' :
+      blocked ? 'Retry or reset the route to resume browsing. RAM has blocked remote requests.' :
+      active ? 'RAM is using the selected proxy. Test your public IP below. Disconnect to switch countries.' :
+      busy ? 'Remote requests are paused while the route changes.' :
+      'Select a country to route RAM tabs through CyberGhost. Disconnect a custom proxy or Tor first.';
+  }
+  phantom.engine.status().then(renderEngine);
+  phantom.engine.onChange(renderEngine);
+  async function changeEngine(disconnect) {
+    toggle.disabled = true;
+    $('#engineReset').disabled = true;
+    try {
+      const state = await (disconnect ? phantom.engine.disconnect() : phantom.engine.connect(locations.value));
+      if (state.error) showToast(state.error);
+    } catch { showToast('Could not update CyberGhost. Check the network settings.'); }
+    finally {
+      $('#engineReset').disabled = false;
+      renderEngine(await phantom.engine.status());
+    }
+  }
+  toggle.onclick = () => changeEngine(toggle.dataset.phase === 'connected');
+  $('#engineReset').onclick = () => changeEngine(true);
+  phantom.session.onReset(resetPanicUI);
+  phantom.session.onFailure(()=>showToast('Wipe incomplete. Try again before continuing.',6000));
+  phantom.session.onContainerCleared(c=>{
+    for(const t of [...tabs.values()]) if(t.container===c && t.url) closeTab(t.id);
+  });
+}

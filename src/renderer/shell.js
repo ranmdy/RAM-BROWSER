@@ -70,6 +70,19 @@ function initShell() {
     finally { button.disabled = false; }
   };
   if (!hasBridge) return;
+  function renderUpdates(state) {
+    $('.s-version').textContent = 'RAM Browser · ' + state.version;
+    $('#autoUpdates').disabled = !state.available;
+    $('#autoUpdates').checked = state.enabled;
+    $('#updateStatus').textContent = state.message;
+  }
+  phantom.updates.status().then(renderUpdates);
+  phantom.updates.onChange(renderUpdates);
+  $('#autoUpdates').onchange = async e => {
+    e.target.disabled = true;
+    try { renderUpdates(await phantom.updates.set(e.target.checked)); }
+    catch { renderUpdates(await phantom.updates.status()); showToast('Could not save update preference.'); }
+  };
   const toggle = $('#engineToggle');
   const locations = $('#engineCountry');
   function renderEngine(state) {
@@ -80,6 +93,11 @@ function initShell() {
     if (!locations.length) for (const name of countries) locations.add(new Option(name,name));
     if (country) locations.value = country;
     locations.disabled = !available || active || busy;
+    $('#engineReconnect').checked = !!state.reconnect;
+    $('#engineReconnect').disabled = busy || (!active && !state.reconnect);
+    $('#reconnectHint').textContent = state.reconnect ?
+      'All profiles · ' + state.reconnect + '. If reconnection fails, remote requests stay blocked.' :
+      'Connect first to save a location. RAM waits for the route before restoring tabs.';
     $('#engineCleanup').hidden = !state.cleanupFailed;
     $('#engineReset').hidden = !blocked;
     $('#engineReset').textContent = $('#sRequireVpn').checked ? 'Reset VPN' : 'Use direct connection';
@@ -104,6 +122,12 @@ function initShell() {
       busy ? 'Remote requests are paused while the route changes.' :
       'Select a country to route RAM tabs through CyberGhost. Disconnect a custom proxy or Tor first.';
   }
+  $('#engineReconnect').onchange = async e => {
+    const input = e.target;
+    input.disabled = true;
+    try { renderEngine(await phantom.engine.reconnect(input.checked)); }
+    catch { renderEngine(await phantom.engine.status()); showToast('Could not change startup routing.'); }
+  };
   phantom.engine.status().then(renderEngine);
   phantom.engine.onChange(renderEngine);
   async function changeEngine(disconnect) {

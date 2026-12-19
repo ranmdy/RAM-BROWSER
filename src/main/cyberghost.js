@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { replaceFile } = require('./profiles/secure-store');
 
 const id = 'ffbkglfijbcbgblgflchnbphjdllaogb';
 const root = path.join(os.homedir(), 'Library', 'Application Support', 'RAM Browser Engines', '159.0.8154.112-10.0.0');
@@ -106,13 +107,50 @@ async function launchHelper(dir, country, offline) {
   }
 }
 
+function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code !== 'ESRCH'; }
+}
+
+// Only reclaim directories explicitly marked by RAM. Chromium can outlive
+// its parent briefly, so check its own SingletonLock as well as the owner.
+async function recoverSessions(parent, alive = processAlive) {
+  let failed = false;
+  let entries;
+  try {
+    const stat = await fs.promises.lstat(parent);
+    if (!stat.isDirectory()) return false;
+    entries = await fs.promises.readdir(parent, { withFileTypes:true });
+  } catch (error) { return error.code === 'ENOENT'; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^session-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
+    const dir = path.join(parent,entry.name);
+    try {
+      const marker = path.join(dir,'.ram-owner');
+      if (!(await fs.promises.lstat(marker)).isFile()) continue;
+      const owner = JSON.parse(await fs.promises.readFile(marker,'utf8'));
+      if (owner.version !== 1 || alive(owner.pid)) continue;
+      try {
+        const target = await fs.promises.readlink(path.join(dir,'SingletonLock'));
+        const lock = /^(.*)-(\d+)$/.exec(target);
+        if (!lock || lock[1] !== os.hostname() || alive(Number(lock[2]))) { failed = true; continue; }
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      await fs.promises.rm(dir,{ recursive:true, maxRetries:3 });
+    } catch { failed = true; }
+  }
+  return !failed;
+}
+
 function createCyberGhost({userData, notify, resolver, applyRoute, closeConnections,
   offline = false, launch = launchHelper, installed = available}) {
   const parent = path.join(userData,'vpn-sessions');
+  const preference = path.join(userData, 'cyberghost-startup.json');
+  let reconnect = '', pending = false;
   let phase = 'idle', country = '', endpoint = '', cleanupFailed = false;
   let helper, dir, timer, work = Promise.resolve(), generation = 0;
   function status() {
-    return {available:installed(),phase,country,cleanupFailed,countries};
+    return {available:installed(),phase,country,cleanupFailed,countries,reconnect};
   }
   function setPhase(value) {
     phase = value;
@@ -121,6 +159,37 @@ function createCyberGhost({userData, notify, resolver, applyRoute, closeConnecti
   function queue(action) {
     work = work.then(action,action);
     return work;
+  }
+  async function initialize() {
+    cleanupFailed = !await recoverSessions(parent);
+    try {
+      const saved = JSON.parse(await fs.promises.readFile(preference, 'utf8'));
+      if (!countries.includes(saved.country)) throw Error('Invalid startup country');
+      country = reconnect = saved.country;
+      pending = true;
+      phase = 'blocked';
+    } catch (error) {
+      if (error.code !== 'ENOENT') phase = 'blocked';
+    }
+  }
+  function resume() {
+    if (!pending) return Promise.resolve(status());
+    pending = false;
+    return connect(reconnect);
+  }
+  async function saveReconnect(enabled) {
+    if (enabled) {
+      if (phase !== 'connected' || !countries.includes(country)) throw Error('Connect to CyberGhost first.');
+      const selected = country;
+      await replaceFile(preference, JSON.stringify({country:selected}));
+      reconnect = selected;
+    } else {
+      await fs.promises.rm(preference,{force:true});
+      reconnect = '';
+      pending = false;
+    }
+    notify(status());
+    return status();
   }
   async function cleanup() {
     clearInterval(timer);
@@ -133,6 +202,7 @@ function createCyberGhost({userData, notify, resolver, applyRoute, closeConnecti
     dir = null;
   }
   function stop(explicit = false) {
+    pending = false;
     if (phase === 'idle') return Promise.resolve(status());
     const ticket = ++generation;
     setPhase('disconnecting');
@@ -143,7 +213,10 @@ function createCyberGhost({userData, notify, resolver, applyRoute, closeConnecti
       try {
         await closeConnections();
         endpoint = '';
-        if (explicit) await applyRoute('');
+        if (explicit) {
+          await saveReconnect(false);
+          await applyRoute('');
+        }
         if (ticket !== generation) return status();
         country = '';
         setPhase(explicit ? 'idle' : 'blocked');
@@ -165,6 +238,7 @@ function createCyberGhost({userData, notify, resolver, applyRoute, closeConnecti
         if (ticket !== generation) return status();
         fs.mkdirSync(parent,{recursive:true,mode:0o700});
         dir = fs.mkdtempSync(path.join(parent,'session-'));
+        fs.writeFileSync(path.join(dir,'.ram-owner'), JSON.stringify({version:1,pid:process.pid}), { mode:0o600 });
         helper = await launch(dir,location,offline);
         if (ticket !== generation) return status();
         helper.onLoss(lost);
@@ -195,8 +269,9 @@ function createCyberGhost({userData, notify, resolver, applyRoute, closeConnecti
       return status();
     });
   }
-  return { connect, stop, status, get phase(){return phase;}, get country(){return country;}, get endpoint(){return endpoint;} };
+  return { connect, stop, status, initialize, resume,
+    setReconnect: enabled => queue(() => saveReconnect(enabled)), get phase(){return phase;}, get country(){return country;}, get endpoint(){return endpoint;} };
 }
 
 module.exports = { id, root, executable, extension, flags, prepareProfile, createCyberGhost,
-  resolveEndpoint, launchHelper, probe };
+  resolveEndpoint, launchHelper, probe, recoverSessions };

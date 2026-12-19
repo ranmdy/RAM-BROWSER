@@ -101,3 +101,35 @@ test('a wipe during connection invalidates late routing results',async t=>{
   assert.equal(phases.includes('connected'),false);
   assert.deepEqual(routes,[]);
 });
+
+test('crash recovery respects live owner and Chromium lock, ignores unrelated paths',async t=>{
+  const {recoverSessions}=require('../src/main/cyberghost');
+  const parent=fs.mkdtempSync(path.join(os.tmpdir(),'ram-reclaim-'));
+  t.after(()=>fs.rmSync(parent,{recursive:true,force:true}));
+  const make=(name,pid)=>{
+    const dir=path.join(parent,name);
+    fs.mkdirSync(dir);
+    if(pid) fs.writeFileSync(path.join(dir,'.ram-owner'), JSON.stringify({version:1,pid}));
+    return dir;
+  };
+  const abandoned=make('session-aaaaaa',1);
+  const current=make('session-bbbbbb',2);
+  const locked=make('session-cccccc',1);
+  fs.symlinkSync(os.hostname()+'-2',path.join(locked,'SingletonLock'));
+  const unknown=make('session-dddddd');
+  const link=path.join(parent,'session-eeeeee');
+  fs.symlinkSync(current,link);
+  assert.equal(await recoverSessions(parent,pid=>pid===2),false);
+  assert.equal(fs.existsSync(abandoned),false);
+  for(const target of [current,locked,unknown,link]) assert.equal(fs.existsSync(target),true);
+});
+
+test('saved CyberGhost location blocks remote startup on missing engine', async t=>{
+  const userData=fs.mkdtempSync(path.join(os.tmpdir(),'ram-boot-route-'));
+  t.after(()=>fs.rmSync(userData,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(userData,'cyberghost-startup.json'),JSON.stringify({country:'Romania'}));
+  const engine=createCyberGhost({userData,installed:()=>false,notify:()=>{},closeConnections:async()=>{}});
+  await engine.initialize();
+  await engine.resume();
+  assert.equal(engine.phase,'blocked');
+});

@@ -41,6 +41,12 @@ app.on('second-instance', () => {
   if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
 });
 
+const { createUpdates } = require('./updates');
+const updates = createUpdates({
+  app, updater:require('electron').autoUpdater,
+  notify:status => broadcast('updates:state',status)
+});
+
 const { createPinGuard } = require('./profiles/pin-guard');
 const pinGuard = createPinGuard({
   root: path.join(app.getPath('userData'), 'profiles'),
@@ -61,6 +67,7 @@ let requireProxy = enforceProxy;
 let routingError = false;
 let changingRoute = false;
 let sessionEpoch = 0;
+let lockEpoch = 0;
 let resetting = false;
 // Every container must have acknowledged the active route before it can
 // send traffic. This includes windows opened while a connection is changing.
@@ -69,6 +76,7 @@ async function applySessionRoute(store, url) {
   appliedRoutes.delete(store);
   await store.setProxy(proxyConfig(url));
   await store.closeAllConnections();
+  await store.clearHostResolverCache();
   const expected = url ? 'HTTPS ' + new URL(url).host : 'DIRECT';
   if (await store.resolveProxy(probe) !== expected) {
     throw Error('Route mismatch');
@@ -85,6 +93,16 @@ const ghost = createCyberGhost({
   resolver:() => session.fromPartition('ram-cyberghost-resolver'),
   closeConnections:() => Promise.all(managedSessions().map(s=>s.closeAllConnections())),
   async applyRoute(url) {
+    // When an environment proxy conflicts with saved CyberGhost startup,
+    // resetting CyberGhost must retain the explicitly supplied route.
+    if (!url && proxyUrl) {
+      await Promise.all(managedSessions().map(async store => {
+        await store.setProxy(proxyConfig(proxyUrl));
+        await store.closeAllConnections();
+        await store.clearHostResolverCache();
+      }));
+      return;
+    }
     const results = await Promise.allSettled(managedSessions().map(s => applySessionRoute(s,url)));
     if (results.some(r=>r.status === 'rejected')) throw Error('Route unavailable');
   }
@@ -192,6 +210,26 @@ const notificationQueue = [];
 // the grant is effectively revoked for subsequent permission requests.
 const vaultGrantedOrigins = new Map(); // origin → Set<tabId>
 
+let vaultEpoch = 0;
+
+function stopGrantedMedia() {
+  vaultEpoch++;
+  const granted = new Set([...vaultGrantedOrigins.values()].flatMap(ids => [...ids]));
+  vaultGrantedOrigins.clear();
+  // Revoking permission alone does not terminate an existing MediaStream.
+  // Unload only granted documents. Leave a retryable tab at the same URL.
+  for (const ws of windows.values()) {
+    for (const [tabId, view] of ws.tabViews) {
+      if (!granted.has(ws.win.id + ':' + tabId)) continue;
+      const url = view.webContents.getURL();
+      destroyTabView(ws, tabId);
+      if (!ws.win.isDestroyed()) ws.win.webContents.send('tabview:fail-load', {
+        tabId, url, errorCode:'vault-locked', errorDescription:'Media access ended. Reload to reopen this page.'
+      });
+    }
+  }
+}
+
 function recordVaultGrant(tabId, origin) {
   if (!origin) return;
   try {
@@ -234,6 +272,7 @@ function getPrivacyReport() {
 // ── chromium flags ────────────────────────────────────────────────────────────
 app.setName('Ram Browser');
 app.commandLine.appendSwitch('disable-features', 'AutofillServerCommunication,BatteryStatusManager,WebXR,GenericSensor');
+app.commandLine.appendSwitch('dns-prefetch-disable');
 app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
 
 function networkStatus() {
@@ -265,6 +304,7 @@ async function changeRoute(url) {
     const changes = await Promise.allSettled(managedSessions().map(async s => {
       await s.setProxy(proxyConfig(url));
       await s.closeAllConnections();
+      await s.clearHostResolverCache();
     }));
     routingError = changes.some(r => r.status === 'rejected');
     if (routingError) return { ok:false, error:'Routing failed. Browsing is blocked until you reconfigure.' };
@@ -334,15 +374,17 @@ async function configureSession(targetSession, partition = '') {
   }
   targetSession.setPermissionRequestHandler(async (wc, permission, callback, details) => {
     if (permission !== 'media') return callback(false);
+    const epoch = vaultEpoch;
     const key = mediaKey(wc, details.requestingUrl);
     let allow = false;
     if (key && details.isMainFrame !== false) {
       try {
         const result = await dialog.showMessageBox(key.ws.win, {
           type:'question', buttons:['Block','Allow'], cancelId:0, defaultId:0,
-          message: 'Allow ' + key.origin + ' to use the camera or microphone in this tab?'
+          message: 'Allow ' + key.origin + ' to use the camera or microphone in this tab?',
+          detail: 'Locking the vault or reaching the time limit unloads this page to stop the devices. Save any work first.'
         });
-        allow = result.response === 1 && mediaKey(wc, key.origin)?.id === key.id;
+        allow = result.response === 1 && epoch === vaultEpoch && mediaKey(wc, key.origin)?.id === key.id;
         if (allow) recordVaultGrant(key.id, key.origin);
       } catch {}
     }
@@ -599,7 +641,7 @@ async function createBrowserWindow(profile = null) {
     backgroundColor: '#0f0f11',
     // Window icon for Linux/Windows dev runs (macOS ignores this; packaged
     // builds use the platform icon from electron-builder)
-    icon: path.join(__dirname, '../../build/icons/icon.png'),
+    icon: path.join(__dirname, '../assets/ram.png'),
     title: profile ? `Ram Browser — ${profile.name}` : 'Ram Browser',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -766,12 +808,13 @@ function getOrCreateTabView(ws, tabId, partition) {
     }
   });
 
+  view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   view.webContents.on('will-navigate', (e, url) => {
     if (!/^https?:\/\//i.test(url)) e.preventDefault();
   });
-  view.webContents.on('did-start-navigation', (_e, _url, inPlace, isMainFrame) => {
-    if (isMainFrame && !inPlace) revokeVaultGrant(ws.win.id + ':' + tabId);
-  });
+  // Until a replacement document commits, aborted navigations can still
+  // leave the previous document using a device.
+  view.webContents.on('did-navigate', () => revokeVaultGrant(ws.win.id + ':' + tabId));
 
   // Forward navigation events to the owning window's UI renderer
   view.webContents.on('page-title-updated', (_e, title) => {
@@ -1095,7 +1138,7 @@ app.whenReady().then(async () => {
   // Ram logo in the macOS Dock during dev runs (packaged builds get it from
   // build/icon.icns via electron-builder; build/ is not shipped in the asar)
   if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
-    try { app.dock.setIcon(path.join(__dirname, '../../build/icons/icon.png')); } catch {}
+    try { app.dock.setIcon(path.join(__dirname, '../assets/ram.png')); } catch {}
   }
 
   // 2. Init profile manager (creates default profile if needed)
@@ -1107,6 +1150,8 @@ app.whenReady().then(async () => {
   // Rebuild the menu now that profiles exist (New Profile Window submenu)
   await refreshAppMenu();
 
+  await ghost.initialize();
+  await updates.init();
   // 3. Activate default profile
   const activeProfile = await profileManager.getActiveProfile();
   if (activeProfile) {
@@ -1114,6 +1159,7 @@ app.whenReady().then(async () => {
     // Never create a replacement key when secure storage is unavailable.
     const key = isScreenLocked ? null : await profileManager.resolveKey(activeProfile);
     await activateProfile(activeProfile, key);
+    if (!isScreenLocked && !proxyUrl && !routingError) await ghost.resume();
   }
 
   // 4. Create window
@@ -1222,12 +1268,12 @@ function setVaultMode(mode, durationMs = VAULT_TIMED_MS) {
   vaultMode = mode;
   vaultTimedExpiry = null;
   // Revoke all per-origin session grants when vault is locked
-  if (mode === 'locked') vaultGrantedOrigins.clear();
+  if (mode === 'locked') stopGrantedMedia();
 
   if (mode === 'timed') {
     vaultTimedExpiry = Date.now() + durationMs;
     vaultTimedTimer = setTimeout(() => {
-      vaultGrantedOrigins.clear();
+      stopGrantedMedia();
       vaultMode = 'locked';
       vaultTimedExpiry = null;
       vaultTimedTimer = null;
@@ -1276,6 +1322,12 @@ handle('tor:enable', async () => {
 });
 handle('tor:disable', () => changeRoute(previousProxy));
 
+handle('updates:status', () => updates.status());
+handle('updates:set', (event, value) => {
+  if (isScreenLocked || winStateFor(event.sender).profile || activeProfileIsDecoy) return updates.status();
+  return updates.set(value);
+});
+
 handle('cyberghost:status', () => ghost.status());
 handle('cyberghost:connect', (e,country) => {
   if (isScreenLocked || activeProfileIsDecoy || resetting || quitting || panicPromise ||
@@ -1283,7 +1335,15 @@ handle('cyberghost:connect', (e,country) => {
   if (proxyUrl || changingRoute || routingError) return {error:'Disconnect the custom proxy or Tor first.'};
   return ghost.connect(country);
 });
-handle('cyberghost:disconnect', () => ghost.stop(true));
+handle('cyberghost:disconnect', e => {
+  if (isScreenLocked || winStateFor(e.sender).profile) return {error:'Unlock the primary profile first.'};
+  return ghost.stop(true);
+});
+handle('cyberghost:reconnect', (e, enabled) => {
+  if (isScreenLocked || activeProfileIsDecoy || winStateFor(e.sender).profile || quitting ||
+      resetting || profileSwitchInProgress || typeof enabled !== 'boolean') throw Error('Unavailable in this profile.');
+  return ghost.setReconnect(enabled);
+});
 
 handle('cookies:import', async (e,container) => {
   const ws = winStateFor(e.sender);
@@ -1336,6 +1396,7 @@ handle('privacy:clear-all-data', async () => {
 let panicPromise = null;
 function performPanic() {
   if (panicPromise) return panicPromise;
+  lockEpoch++;
   panicPromise = (async () => {
     if (process.env.NODE_ENV !== 'test') clipboard.clear();
     setVaultMode('locked');   // force vault to locked on panic
@@ -1385,7 +1446,7 @@ handle('wipe:container', async (e, { container }) => {
       if (state.partitions.get(container) === partition) state.win.webContents.send('session:container-cleared',container);
     }
     await clearPartition(partition);
-    vaultGrantedOrigins.clear(); // clear all grants — safest after a container wipe
+    // destroyTabView revoked the selected container's grants.
     return { ok: true, container };
   } catch (err) {
     return { ok: false, reason: err.message };
@@ -1779,6 +1840,7 @@ listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolea
 function lockGlobal(reason) {
   if (!activeProfileHasPin) return;
   isScreenLocked = true;
+  lockEpoch++;
   sessionEpoch++;
   setVaultMode('locked');
   ghost.stop().catch(()=>{});
@@ -1794,6 +1856,7 @@ function lockGlobal(reason) {
 listen('security:lock-now', e => { if (!winStateFor(e.sender).profile) lockGlobal('inactivity'); });
 
 handleAuth('security:unlock', async (e, {uuid,pin}) => {
+  const epoch = lockEpoch;
   if (winStateFor(e.sender).profile || uuid !== activeProfileUuid || !activeProfileHasPin) return {result:'busy'};
   const checked = await checkPin(uuid,pin);
   if (!['valid', 'decoy'].includes(checked.result)) return checked;
@@ -1804,6 +1867,8 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   if (checked.result === 'valid' && (await profileManager.getProfile(uuid))?.pinLength !== pin.length) {
     await profileManager.updateProfile(uuid, {pinLength:pin.length});
   }
+  if (checked.result === 'valid' && !proxyUrl && !routingError) await ghost.resume();
+  if (lockEpoch !== epoch || quitting || panicPromise) return { result:'busy', error:'Unlock interrupted. Please try again.' };
   isScreenLocked = false;
   notifyStoragePolicy();
   flushNotificationQueue();
@@ -1830,8 +1895,7 @@ handle('tabs:restore', async (e) => {
 // is used for windows created later
 handle('security:set-content-protection', (_e, enabled) => {
   contentProtectionEnabled = Boolean(enabled);
-  // Primary window via the screenshot module (keeps its internal state in
-  // sync — captureWindowFrame relies on it to restore protection)
+  // Update the primary and all other windows.
   screenshotSecurity.applyContentProtection(contentProtectionEnabled);
   // All other windows directly
   for (const ws of windows.values()) {
@@ -1845,8 +1909,10 @@ handle('security:set-content-protection', (_e, enabled) => {
 // Safe screenshot capture — captures the window that requested it
 handle('screenshot:capture', async (e) => {
   const requestingWin = BrowserWindow.fromWebContents(e.sender);
-  const dataUrl = await screenshotSecurity.captureWindowFrame(requestingWin);
-  return { dataUrl };
+  const epoch = sessionEpoch;
+  const frame = await screenshotSecurity.captureWindowFrame(requestingWin);
+  if (epoch !== sessionEpoch || isScreenLocked || resetting || panicPromise) return null;
+  return frame;
 });
 
 handle('screenshot:save', async (_e, { dataUrl, filePath }) => {

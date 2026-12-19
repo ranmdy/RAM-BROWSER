@@ -513,8 +513,14 @@
             <button id="engineToggle" disabled class="s-btn primary">Connect</button>
             <button id="engineReset" hidden class="s-btn">Stop using VPN</button>
           </div>
+          <div class="s-row">
+            <div class="s-row-label"><strong>Reconnect on startup</strong>
+              <span id="reconnectHint">Connect first to save a location. RAM waits for the route before restoring tabs.</span>
+            </div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="engineReconnect" disabled><span class="s-toggle-track"></span></label>
+          </div>
           <p id="engineCleanup" class="engine-note" role="alert" style="color:var(--red)" hidden>RAM couldn’t remove a temporary CyberGhost profile. Session data may remain on disk.</p>
-          <p class="engine-note">The CyberGhost extension runs in the background. Other apps keep their current connection. Reconnect after restarting RAM.</p>
+          <p class="engine-note">The CyberGhost extension runs in the background. Other apps keep their current connection. Disconnecting turns off automatic reconnection.</p>
         </div>
         <div class="s-group">
           <div class="s-group-title">Current route</div>
@@ -574,7 +580,7 @@
       <!-- ── Vault ─────────────────────────────────────── -->
       <div class="settings-section" id="s-vault">
         <div class="settings-heading">Camera &amp; Mic Vault</div>
-        <div class="settings-subheading">Control when sites can access your camera and microphone.</div>
+        <div class="settings-subheading">Locking the vault unloads pages with camera or microphone grants to end access. Save your work first.</div>
 
         <div class="s-group">
           <div class="s-group-title">Defaults</div>
@@ -649,7 +655,16 @@
         <div class="settings-subheading">Ram Browser — privacy-first Electron browser.</div>
 
         <div class="s-about-logo"><img src="src/assets/ram-logo.svg" alt="Ram Browser" style="width:48px;height:48px" draggable="false"></div>
-        <div class="s-version">RAM Browser · 0.1.0 · Electron 45</div>
+        <div class="s-version">RAM Browser</div>
+        <div class="s-group">
+          <div class="s-row">
+            <div class="s-row-label"><strong>Automatic app updates</strong>
+              <span id="updateStatus" role="status">Checking availability…</span>
+              <span>Checks Electron’s update service daily outside the tab proxy. Downloads signed releases for installation on quit.</span>
+            </div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="autoUpdates" disabled><span class="s-toggle-track"></span></label>
+          </div>
+        </div>
         <div class="s-group">
           <div class="s-group-title">Reset</div>
           <div class="s-row" style="border-bottom:none">
@@ -753,13 +768,13 @@
 
 <!-- Screenshot preview -->
 <div id="screenshotPreview" style="display:none;position:fixed;inset:0;z-index:750;background:rgba(0,0,0,0.88);align-items:center;justify-content:center;flex-direction:column;gap:14px;">
-  <div style="color:var(--text-3);font-size:11px;">Drag to add blur box · Esc to cancel</div>
+  <div style="color:var(--text-3);font-size:11px;">Drag to cover sensitive information · Esc to cancel</div>
   <div id="screenshotImgWrap" style="position:relative;display:inline-block;">
     <img id="screenshotImg" style="max-width:80vw;max-height:65vh;border:1px solid var(--glass-border);border-radius:10px;display:block;" src="" alt="">
     <canvas id="blurOverlayCanvas" style="position:absolute;top:0;left:0;width:100%;height:100%;cursor:crosshair;border-radius:10px;"></canvas>
   </div>
   <div style="display:flex;gap:10px;align-items:center;">
-    <button id="screenshotApplyBlurBtn" class="pp-btn">Apply Blurs</button>
+    <button id="screenshotApplyBlurBtn" class="pp-btn">Apply redactions</button>
     <button id="screenshotClearBlurBtn" class="pp-btn">Clear</button>
     <div style="width:1px;height:22px;background:var(--glass-border);"></div>
     <button id="screenshotSaveBtn" style="padding:7px 18px;border-radius:var(--r-lg);background:var(--accent);border:0;color:white;cursor:pointer;font-size:13px;font-weight:600;">Save to disk</button>

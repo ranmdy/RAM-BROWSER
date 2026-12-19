@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { generateKey, encryptJson, decryptJson } = require('./encryption');
-const { hasPin, verifyPin, deriveProfileKey, setPin, setDecoyPin } = require('./pin');
+const { verifyPin, deriveProfileKey, setPin, setDecoyPin } = require('./pin');
 
 const { seal, unseal, replaceFile } = require('./secure-store');
 
@@ -108,15 +108,12 @@ async function createProfile(opts = {}) {
   let hasDecoyFlag = false;
 
   // Profile-level encryption key:
-  //  - PIN profiles: derive from the PIN (setPin must run first — it writes
-  //    the salt deriveProfileKey reads). The key is re-derivable on every
-  //    unlock, so prefs.enc stays readable across sessions.
+  //  - PIN profiles derive the key during setup and on each unlock.
   //  - PIN-less profiles: random key, protected via safeStorage below.
   let key;
   if (pin) {
-    await setPin(profileDir, pin);
+    key = await setPin(profileDir, pin);
     hasPinFlag = true;
-    key = await deriveProfileKey(profileDir, pin);
   } else {
     key = generated;
   }

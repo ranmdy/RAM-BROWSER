@@ -30,7 +30,13 @@ mac:
     - target: zip
       arch: [x64, arm64]
   category: public.app-category.utilities
-  hardenedRuntime: false
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  artifactName: "RAM-Browser-mac-${arch}-${version}.${ext}"
+  extendInfo:
+    NSCameraUsageDescription: "RAM requests camera access only for a website you allow in the media vault."
+    NSMicrophoneUsageDescription: "RAM requests microphone access only for a website you allow in the media vault."
   gatekeeperAssess: false
   icon: build/icon.icns
 

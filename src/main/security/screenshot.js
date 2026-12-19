@@ -4,7 +4,7 @@
  * Screenshot and screen-capture protection for Ram Browser.
  *
  * Uses Electron's setContentProtection() which maps to:
- *   macOS  – NSWindowSharingNone  (window excluded from screenshots, screen share, recordings)
+ *   macOS  – NSWindowSharingNone (best effort, capture tools may ignore it)
  *   Windows – SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
  *   Linux  – not supported by Electron (no-op)
  *
@@ -13,11 +13,11 @@
  *
  * Safe screenshot tool:
  *   - Renderer requests capture via `screenshot:capture` IPC
- *   - Main temporarily disables content protection, captures frame, re-enables
+ *   - Main captures only the requesting window’s own web contents
  *   - Renderer applies redaction and returns final base64 PNG
  */
 
-const { powerMonitor, desktopCapturer } = require('electron');
+const { powerMonitor } = require('electron');
 
 let _window = null;
 let _contentProtectionEnabled = false;
@@ -105,42 +105,20 @@ function isContentProtectionEnabled() {
   return _contentProtectionEnabled;
 }
 
-/**
- * Capture a window frame as a base64 PNG data URL.
- * Content protection is temporarily disabled during capture, then re-enabled.
- * Redaction (URL bar, tab titles, etc.) is applied in the renderer.
- * @param {import('electron').BrowserWindow} [targetWin]  Window to capture
- *        (defaults to the primary window this module is attached to)
- * @returns {Promise<string|null>}
- */
+// Capture app-owned pixels without enumerating desktop windows or disabling
+// OS protection. Native tab views render separately from the browser shell.
 async function captureWindowFrame(targetWin) {
   const win = targetWin || _window;
   if (!win || win.isDestroyed()) return null;
-
-  // Temporarily disable content protection on the target so we can capture
-  const wasProtected = _contentProtectionEnabled;
-  if (wasProtected) {
-    try { win.setContentProtection(false); } catch {}
-  }
-
+  const view = win.contentView.children.find(child => child.webContents);
+  const contents = view?.webContents || win.webContents;
+  const bounds = view?.getBounds();
+  const [width, height] = win.getContentSize();
   try {
-    const [width, height] = win.getSize();
-    const sources = await desktopCapturer.getSources({
-      types: ['window'],
-      thumbnailSize: { width, height }
-    });
-
-    const source = sources.find(s => s.id === win.getMediaSourceId());
-
-    if (!source) return null;
-    return source.thumbnail.toDataURL();
-  } catch {
-    return null;
-  } finally {
-    if (wasProtected) {
-      try { win.setContentProtection(true); } catch {}
-    }
-  }
+    const frame = await contents.capturePage();
+    if (frame.isEmpty() || contents.isDestroyed() || win.isDestroyed()) return null;
+    return { dataUrl:frame.toDataURL(), bounds, width, height };
+  } catch { return null; }
 }
 
 module.exports = {

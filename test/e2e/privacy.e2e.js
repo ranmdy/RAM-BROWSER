@@ -135,6 +135,52 @@ test('environment enforcement survives renderer preferences and routes through a
   } finally {server.close();}
 });
 
+test('HTTPS proxy receives target hostname without a DNS transaction',async()=>{
+  // A disposable profile, managed session and a loopback proxy. No external
+  // service is used. The trace stays inside the test directory.
+  const proxy=http.createServer();
+  let connect;
+  proxy.on('connect',(req,socket)=>{
+    connect=req.url;
+    socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  });
+  await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+  const trace=path.join(dir,'synthetic-network.json');
+  try {
+    const result=await page.evaluate(port=>phantom.network.setProxy('http://127.0.0.1:'+port),proxy.address().port);
+    expect(result.ok).toBe(true);
+    await app.evaluate(async({session},trace)=>{
+      const s=session.fromPartition('ram-work');
+      await s.netLog.startLogging(trace);
+      try {
+        await s.resolveHost('ram-cache-control.invalid',{source:'localOnly'}).catch(()=>{});
+        await s.fetch('https://ram-dns-canary.invalid/',{signal:AbortSignal.timeout(5000)});
+      } catch {}
+      finally {await s.netLog.stopLogging();}
+    },trace);
+    expect(connect).toBe('ram-dns-canary.invalid:443');
+    const {constants,events}=JSON.parse(fs.readFileSync(trace,'utf8'));
+    const names = Object.fromEntries(Object.entries(constants.logEventTypes).map(([k,v])=>[v,k]));
+    // Chromium can consult its local cache after a rejected CONNECT. Compare
+    // those tasks to a localOnly lookup on the same engine and reject DNS work.
+    const requests = events.filter(e=>names[e.type]==='HOST_RESOLVER_MANAGER_REQUEST' && e.params?.host);
+    const tasks = request => events.find(e=>e.source.id===request.source.id &&
+      names[e.type]==='HOST_RESOLVER_MANAGER_TASK_SEQUENCE_CREATED')?.params.tasks;
+    const control = requests.find(e=>e.params.host.includes('ram-cache-control.invalid'));
+    expect(control).toBeDefined();
+    expect(tasks(control)).toBeDefined();
+    for (const request of requests.filter(e=>e.params.host.includes('ram-dns-canary.invalid'))) {
+      expect(tasks(request)).toEqual(tasks(control));
+    }
+    expect(events.some(e=>/DNS_TRANSACTION|HOST_RESOLVER_SYSTEM_TASK/.test(names[e.type]) &&
+      JSON.stringify(e.params||{}).includes('ram-dns-canary.invalid'))).toBe(false);
+  } finally {
+    proxy.close();
+    fs.rmSync(trace,{force:true});
+    await page.evaluate(()=>phantom.network.disconnect());
+  }
+});
+
 test('CyberGhost routes regular tabs without another window, then blocks on wipe',async()=>{
   test.skip(!process.env.RAM_TEST_ENGINE,'Requires the optional macOS engine');
   await page.click('#btnVpn');

@@ -18,7 +18,9 @@
     "dist:linux": "electron-builder --linux",
     "smoke": "node scripts/smoke-check.js",
     "setup:vpn": "node scripts/setup-cyberghost.js",
-    "test:vpn": "node scripts/check-cyberghost.js"
+    "test:vpn": "node scripts/check-cyberghost.js",
+    "icons": "node scripts/generate-icons.js",
+    "release:mac": "node scripts/release-mac.js"
   },
   "keywords": [
     "electron",
@@ -29,7 +31,8 @@
   "devDependencies": {
     "@playwright/test": "^1.66.1",
     "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "glob": "file:./scripts/glob-compat"
   },
   "dependencies": {
     "argon2": "^0.44.0",
@@ -39,6 +42,7 @@
   "overrides": {
     "tar": "8.1.10",
     "semver@7.7.4": "7.8.6",
-    "minimatch@>=7 <11.0.8": "11.0.19"
+    "minimatch@>=7 <11.0.8": "11.0.19",
+    "glob": "$glob"
   }
 }

@@ -26,15 +26,18 @@ const { probe } = require('../src/main/cyberghost');
       const response = await session.fromPartition('ram-default').fetch(url+'?ram='+Date.now(),
         {cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(20000)});
       if (!response.ok) throw Error('IP check failed');
-      const ip = (await response.text()).match(/^ip=(.+)$/m)?.[1];
+      const trace = await response.text();
+      const ip = trace.match(/^ip=(.+)$/m)?.[1];
       if (!ip) throw Error('Missing public IP');
-      return ip;
+      return { ip, location: trace.match(/^loc=([A-Z]{2})$/m)?.[1] };
     },probe);
     const before = live && await publicIP();
     await page.click('#btnVpn');
     const state = await page.evaluate(()=>phantom.engine.status());
     assert.ok(state.available,'Run npm run setup:vpn first.');
-    for (const country of live ? ['Romania'] : state.countries) {
+    const failures = [];
+    const codes = {Romania:'RO',Germany:'DE',Netherlands:'NL','United States':'US'};
+    for (const country of live && !process.argv.includes('--all') ? ['Romania'] : state.countries) {
       await page.selectOption('#engineCountry', country);
       await page.click('#engineToggle');
       try {
@@ -51,19 +54,24 @@ const { probe } = require('../src/main/cyberghost');
         console.log(country+' • all five RAM containers selected the same HTTPS route');
         if (live) {
           const during = await publicIP();
-          assert.ok(before !== during,'Public IP did not change');
-          console.log('RAM public IP changed');
+          assert.ok(before.ip !== during.ip,'Public IP did not change');
+          console.log('RAM public IP changed. Cloudflare country: ' + (during.location || 'unavailable'));
+          assert.equal(during.location,codes[country],'Exit country differs from selection');
         }
+      } catch (error) {
+        failures.push(country);
+        console.error(country + ' check failed: ' + error.message.split('\n')[0].slice(0,100));
       } finally {
         await page.evaluate(()=>phantom.engine.disconnect());
         assert.equal((await page.evaluate(()=>phantom.engine.status())).phase,'idle');
         assert.deepEqual(fs.readdirSync(path.join(dir,'vpn-sessions')),[]);
         if (live) {
-          assert.ok(before === await publicIP(),'Original route did not return');
+          assert.ok(before.ip === (await publicIP()).ip,'Original route did not return');
           console.log('Disconnected and verified the original public IP');
         }
       }
     }
+    assert.ok(!failures.length, 'Failed route checks: ' + failures.join(', '));
   } finally {
     try { await app?.close(); }
     finally { fs.rmSync(dir,{recursive:true,force:true}); }

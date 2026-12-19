@@ -4,8 +4,14 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('phantom', {
 
+  updates: {
+    status: () => ipcRenderer.invoke('updates:status'),
+    set: enabled => ipcRenderer.invoke('updates:set', enabled),
+    onChange: cb => ipcRenderer.on('updates:state', (_e, status) => cb(status))
+  },
   engine: {
     status: () => ipcRenderer.invoke('cyberghost:status'),
+    reconnect: enabled => ipcRenderer.invoke('cyberghost:reconnect', enabled),
     connect: country => ipcRenderer.invoke('cyberghost:connect',country),
     disconnect: () => ipcRenderer.invoke('cyberghost:disconnect'),
     onChange: cb => ipcRenderer.on('cyberghost:state', (_e,state) => cb(state))

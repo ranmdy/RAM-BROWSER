@@ -1,0 +1,9 @@
+{
+  "name": "ram-build-glob-compat",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "dependencies": {
+    "glob-modern": "npm:glob@15.0.9"
+  }
+}

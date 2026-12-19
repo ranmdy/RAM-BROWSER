@@ -214,3 +214,56 @@ test('failed PIN changes and unlocks share a cooldown across windows and restart
   expect((await page.evaluate(uuid=>phantom.security.unlock(uuid,'2914'),uuid)).result).toBe('locked');
   await expect(page.locator('#pinOverlay')).toBeVisible();
 });
+
+test('opt-in CyberGhost startup waits for PIN and explicit disconnect removes preference', async()=>{
+  test.skip(!process.env.RAM_TEST_ENGINE,'Requires CyberGhost');
+  const uuid = await page.evaluate(async()=>{
+    const {uuid} = await phantom.profiles.active();
+    await phantom.pin.set(uuid,'2741');
+    return uuid;
+  });
+  await page.click('#btnVpn');
+  await page.selectOption('#engineCountry','Germany');
+  await page.click('#engineToggle');
+  await expect(page.locator('#engineToggle')).toHaveAttribute('data-phase','connected',{timeout:15000});
+  await page.locator('#engineReconnect').evaluate(el=>el.click());
+  await expect.poll(()=>page.evaluate(async()=>(await phantom.engine.status()).reconnect)).toBe('Germany');
+  await restart();
+  expect((await page.evaluate(()=>phantom.engine.status())).phase).toBe('blocked');
+  await page.keyboard.type('2741');
+  await expect(page.locator('#pinOverlay')).toBeHidden({timeout:15000});
+  const state = await page.evaluate(()=>phantom.engine.status());
+  expect(state.phase).toBe('connected');
+  expect(state.country).toBe('Germany');
+  expect((await page.evaluate(()=>phantom.profiles.active())).uuid).toBe(uuid);
+  expect((await page.evaluate(()=>phantom.engine.disconnect())).reconnect).toBe('');
+  await restart();
+  expect((await page.evaluate(()=>phantom.engine.status())).phase).toBe('idle');
+});
+
+test('reaching the PIN limit at locked startup clears saved sign-ins and tabs',async()=>{
+  await remember();
+  const uuid = await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.setLimit(3);
+    if (!(await phantom.pin.set(uuid,'6351')).ok) throw Error('PIN setup failed');
+    return uuid;
+  });
+  await visit('/signin','Member once mint');
+  await app.close();
+  app = null;
+  const profile = path.join(dir,'profiles',uuid);
+  const saved = path.join(profile,'tab-snapshot.enc');
+  expect(fs.existsSync(saved)).toBe(true);
+  // Seed two prior attempts with an expired deadline in this scratch profile.
+  fs.writeFileSync(path.join(profile,'pin-attempts.json'),JSON.stringify({count:2,until:0,pending:false}));
+  await launch();
+  const response = await page.evaluate(uuid=>phantom.security.unlock(uuid,'1111'),uuid);
+  expect(response.result).toBe('panic');
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  expect(fs.existsSync(saved)).toBe(false);
+  await restart();
+  await page.keyboard.type('6351');
+  await expect(page.locator('#pinOverlay')).toBeHidden();
+  await visit('/work','Guest none empty');
+});

@@ -515,6 +515,7 @@ function hideAllTabViews() {
 function initSecurity() {
   if (!hasBridge) return;
   window.phantom.security.onLock(() => {
+    clearScreenshot();
     lockScreenMode = true; preparePinOverlay(currentProfile?.pinLength);
     hideAllTabViews();
     $('#focusBlurOverlay').classList.add('show');
@@ -789,10 +790,10 @@ if (hasBridge) {
   phantom.tabViews.onFailLoad(({ tabId, errorCode, errorDescription, url }) => {
     const tab = tabs.get(tabId); if (!tab) return;
     if (/^https?:/i.test(url)) tab.url = url;
-    tab.failed = errorCode === -20
+    tab.failed = errorCode === 'vault-locked' ? errorDescription : errorCode === -20
       ? 'RAM blocked this request. Check your privacy filters and proxy settings.'
       : 'Check the address and your connection. ' + (errorDescription || errorCode);
-    tab.title = 'Load error';
+    tab.title = errorCode === 'vault-locked' ? 'Media stopped' : 'Load error';
     tab.loading = false;
     renderTab(tab);
     if (tabId === activeTabId) updateToolbarForTab(tab);
@@ -847,11 +848,7 @@ function resetPanicUI() {
   resetToDashboard();
   $('#settingsView').classList.remove('open');
   $('#urlInput').value = '';
-  $('#screenshotPreview').style.display = 'none';
-  $('#screenshotOverlay').style.display = 'none';
-  $('#screenshotImg').removeAttribute('src');
-  _screenshotDataUrl = null;
-  _blurBoxes.length = 0;
+  clearScreenshot();
   for (const id of ['#newProfileOverlay','#unlockHiddenOverlay']) $(id).style.display = 'none';
   $$('input[type="password"],#npPhrase,#uhPhrase,#dashboardSearch,#findInput,#npName').forEach(el=>el.value='');
   $('#importResult').textContent = '';
@@ -1004,6 +1001,16 @@ window.phantom?.downloads?.onDone?.((data) => {
 
 // ── Safe screenshot ───────────────────────────────────────────────────────────
 let _screenshotDataUrl = null;
+let captureGeneration = 0;
+function clearScreenshot() {
+  captureGeneration++;
+  $('#screenshotPreview').style.display = 'none';
+  $('#screenshotOverlay').style.display = 'none';
+  $('#screenshotOverlay').style.backgroundImage = '';
+  $('#screenshotImg').removeAttribute('src');
+  _screenshotDataUrl = null;
+  _blurBoxes.length = 0;
+}
 let _screenshotCropRegion = null;
 const _blurBoxes = [];
 
@@ -1017,11 +1024,10 @@ function applyScreenshotRedactions(canvas,ctx,sy,scale) {
 
 async function captureAndShow() {
   try {
-    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-    const captured = await window.phantom.security.captureScreen();
-    if (!captured?.dataUrl) { showToast('Capture failed.'); return; }
+    const ticket = captureGeneration;
     const img = new Image();
-    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = captured.dataUrl; });
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = _screenshotDataUrl; });
+    if (ticket !== captureGeneration) return;
     const dpr = img.naturalWidth / window.innerWidth;
     const r = _screenshotCropRegion;
     const sx = r ? r.x * dpr : 0, sy = r ? r.y * dpr : 0;
@@ -1030,7 +1036,7 @@ async function captureAndShow() {
     canvas.width = sw; canvas.height = sh;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-    applyScreenshotRedactions(canvas, ctx, sy, img.naturalHeight/window.innerHeight);
+    $('#screenshotOverlay').style.backgroundImage = '';
     _screenshotDataUrl = canvas.toDataURL('image/png');
     _blurBoxes.length = 0;
     $('#screenshotImg').src = _screenshotDataUrl;
@@ -1081,19 +1087,22 @@ function _renderBlurBoxes() {
 
 function applyBlurBoxesToImage() {
   if (!_screenshotDataUrl || !_blurBoxes.length) return;
-  const img = new Image();
-  img.onload = () => {
-    const canvas = document.createElement('canvas'); canvas.width = img.naturalWidth; canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0);
-    for (const box of _blurBoxes) {
-      ctx.save(); ctx.filter = 'blur(12px)'; ctx.drawImage(img, box.x, box.y, box.w, box.h, box.x, box.y, box.w, box.h); ctx.restore();
-      ctx.save(); ctx.filter = 'blur(8px)'; ctx.drawImage(canvas, box.x, box.y, box.w, box.h, box.x, box.y, box.w, box.h); ctx.restore();
-    }
-    _screenshotDataUrl = canvas.toDataURL('image/png');
-    $('#screenshotImg').src = _screenshotDataUrl;
-    _blurBoxes.length = 0; _renderBlurBoxes(); showToast('Blur applied.');
-  };
+  const img = $('#screenshotImg');
+  if (!img.complete || !img.naturalWidth) return false;
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  ctx.fillStyle = '#182520';
+  for (const box of _blurBoxes) {
+    ctx.fillRect(Math.floor(box.x), Math.floor(box.y), Math.ceil(box.w)+1, Math.ceil(box.h)+1);
+  }
+  _screenshotDataUrl = canvas.toDataURL('image/png');
   img.src = _screenshotDataUrl;
+  _blurBoxes.length = 0;
+  _renderBlurBoxes();
+  return true;
 }
 
 $('#screenshotApplyBlurBtn')?.addEventListener('click', applyBlurBoxesToImage);
@@ -1122,34 +1131,58 @@ $('#screenshotClearBlurBtn')?.addEventListener('click', () => { _blurBoxes.lengt
   });
   document.addEventListener('keydown', (e) => {
     if (overlay.style.display !== 'flex') return;
-    if (e.key === 'Escape') { drag = false; overlay.style.display = 'none'; selBox.style.display = 'none'; }
+    if (e.key === 'Escape') { drag = false; clearScreenshot(); selBox.style.display = 'none'; }
     else if (e.key === 'Enter') { e.preventDefault(); drag = false; overlay.style.display = 'none'; selBox.style.display = 'none'; _screenshotCropRegion = null; captureAndShow(); }
   });
 })();
 
-function takeScreenshot() {
-  if (!hasBridge) { showToast('Screenshot requires Electron bridge.'); return; }
+async function takeScreenshot() {
+  if (!hasBridge || lockScreenMode || $('#settingsView').classList.contains('open')) return;
+  clearScreenshot();
+  const ticket = captureGeneration;
   _screenshotCropRegion = null;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const captured = await phantom.security.captureScreen().catch(() => null);
+  if (ticket !== captureGeneration) return;
+  if (!captured?.dataUrl) return showToast('Capture failed.');
+  const img = new Image();
+  img.src = captured.dataUrl;
+  await img.decode();
+  if (ticket !== captureGeneration) return;
+  const { width, height, bounds } = captured;
+  const scale = img.naturalWidth / (bounds?.width || width);
+  const frame = document.createElement('canvas');
+  frame.width = width * scale;
+  frame.height = height * scale;
+  const ctx = frame.getContext('2d');
+  ctx.drawImage(img, (bounds?.x || 0)*scale, (bounds?.y || 0)*scale);
+  applyScreenshotRedactions(frame, ctx, 0, scale);
+  _screenshotDataUrl = frame.toDataURL('image/png');
   const overlay = $('#screenshotOverlay');
-  if (overlay) overlay.style.display = 'flex'; else captureAndShow();
+  overlay.style.backgroundImage = 'linear-gradient(#0004,#0004), url(' + _screenshotDataUrl + ')';
+  overlay.style.backgroundSize = '100% 100%';
+  overlay.style.display = 'flex';
 }
 
 $('#screenshotSaveBtn')?.addEventListener('click', async () => {
-  if (!_screenshotDataUrl) return;
+  if (!_screenshotDataUrl || (_blurBoxes.length && !applyBlurBoxesToImage())) return;
   const r = await window.phantom.security.saveScreenshot(_screenshotDataUrl);
   showToast(r?.ok ? 'Screenshot saved.' : 'Save cancelled.');
-  $('#screenshotPreview').style.display = 'none';
+  clearScreenshot();
 });
 $('#screenshotCopyBtn')?.addEventListener('click', async () => {
-  if (!_screenshotDataUrl) return;
+  if (!_screenshotDataUrl || (_blurBoxes.length && !applyBlurBoxesToImage())) return;
   try {
     const blob = await (await fetch(_screenshotDataUrl)).blob();
     await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
     showToast('Screenshot copied to clipboard.');
   } catch { showToast('Could not copy to clipboard.'); }
-  $('#screenshotPreview').style.display = 'none';
+  clearScreenshot();
 });
-$('#screenshotCancelBtn')?.addEventListener('click', () => { $('#screenshotPreview').style.display = 'none'; _screenshotDataUrl = null; _blurBoxes.length = 0; });
+$('#screenshotCancelBtn')?.addEventListener('click', clearScreenshot);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('#screenshotPreview').style.display === 'flex') clearScreenshot();
+});
 
 document.addEventListener('keydown', (e) => {
   const cmd = e.ctrlKey || e.metaKey;
@@ -1560,6 +1593,8 @@ async function initSettings() {
     await phantom.vault.setMode('locked');
     await phantom.security.setContentProtection(true);
     await phantom.pin.setLimit(5);
+    await phantom.engine.reconnect(false);
+    await phantom.updates.set(false);
     localStorage.removeItem(SETTINGS_KEY);
     applySettingsToUI();
     showToast('All settings reset to defaults.');

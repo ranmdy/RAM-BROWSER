@@ -1,27 +1,7 @@
 'use strict';
 
-/**
- * PIN system for Ram Browser.
- *
- * Each profile that has a PIN stores (preferring OS keychain):
- *   <profileDir>/pin.safe        – safeStorage-encrypted JSON: {salt: hex, hash: hex}
- *                                   (machine-bound; only decryptable on same OS user)
- *
- * Fallback when safeStorage is unavailable (non-Electron env or first launch):
- *   <profileDir>/pin.salt        – 32-byte random salt
- *   <profileDir>/pin.hash        – AES-256-GCM encrypted verification token
- *
- * On first successful verify via raw files, the data is transparently migrated
- * to a .safe blob and the raw files are removed.
- *
- * Key derivation: Argon2id (memoryCost: 65536, timeCost: 3, parallelism: 4).
- * Falls back to scrypt if argon2 is not available.
- *
- * Decoy PIN support: same layout under the `pin-decoy` prefix.
- *   <profileDir>/pin-decoy.safe
- *   (fallback: pin-decoy.salt + pin-decoy.hash)
- */
-
+// PIN and decoy verification records are protected by the OS.
+// Legacy raw records migrate only after successful verification.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { deriveKey, generateSalt, encrypt, decrypt } = require('./encryption');
@@ -45,52 +25,36 @@ const ARGON2_OPTS = {
 
 const VERIFICATION_TOKEN = Buffer.from('RAM_BROWSER_PIN_VALID', 'utf8');
 
-// ── OS keychain helpers ───────────────────────────────────────────────────────
+const { seal, unseal, replaceFile } = require('./secure-store');
 
-let _safeStorage = null;
-function getSafeStorage() {
-  if (_safeStorage !== null) return _safeStorage;
-  try {
-    const { safeStorage } = require('electron');
-    _safeStorage = (safeStorage?.isEncryptionAvailable?.() ?? false) ? safeStorage : null;
-  } catch {
-    _safeStorage = null;
-  }
-  return _safeStorage;
+async function saveRecord(dir, prefix, salt, hash) {
+  const data = JSON.stringify({ salt: salt.toString('hex'), hash: hash.toString('hex') });
+  const file = path.join(dir, prefix);
+  await replaceFile(file + '.safe', await seal(data));
+  await fs.rm(file + '.salt', { force: true });
+  await fs.rm(file + '.hash', { force: true });
 }
 
-/**
- * Encrypt salt+hash into a machine-bound safeStorage blob.
- * @param {Buffer} salt
- * @param {Buffer} hash
- * @returns {string|null} hex-encoded blob, or null if safeStorage unavailable
- */
-function protectPinData(salt, hash) {
-  const ss = getSafeStorage();
-  if (!ss) return null;
-  try {
-    const payload = JSON.stringify({ salt: salt.toString('hex'), hash: hash.toString('hex') });
-    return ss.encryptString(payload).toString('hex');
-  } catch {
-    return null;
+async function readRecord(dir, prefix) {
+  const file = path.join(dir, prefix);
+  let blob;
+  try { blob = await fs.readFile(file + '.safe', 'utf8'); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (blob !== undefined) {
+    const { result, shouldReEncrypt } = await unseal(blob);
+    const { salt, hash } = JSON.parse(result);
+    if (!/^[a-f0-9]{64}$/.test(salt) || !/^[a-f0-9]+$/.test(hash) || hash.length !== 2 * (60 + VERIFICATION_TOKEN.length)) throw Error('Damaged PIN record');
+    return { salt: Buffer.from(salt, 'hex'), hash: Buffer.from(hash, 'hex'), migrate: shouldReEncrypt };
   }
-}
-
-/**
- * Recover salt+hash from a safeStorage blob created by protectPinData().
- * @param {string} hexBlob
- * @returns {{salt: Buffer, hash: Buffer}|null}
- */
-function recoverPinData(hexBlob) {
-  const ss = getSafeStorage();
-  if (!ss || !hexBlob) return null;
-  try {
-    const payload = ss.decryptString(Buffer.from(hexBlob, 'hex'));
-    const { salt, hash } = JSON.parse(payload);
-    return { salt: Buffer.from(salt, 'hex'), hash: Buffer.from(hash, 'hex') };
-  } catch {
-    return null;
+  let salt;
+  try { salt = await fs.readFile(file + '.salt'); }
+  catch (error) {
+    if (error.code === 'ENOENT' && prefix === 'pin-decoy') return null;
+    throw error;
   }
+  const hash = await fs.readFile(file + '.hash');
+  if (salt.length !== 32 || hash.length !== 60 + VERIFICATION_TOKEN.length) throw Error('Damaged PIN record');
+  return { salt, hash, migrate: true };
 }
 
 /**
@@ -111,50 +75,15 @@ async function deriveKeyFromPin(pin, salt) {
   return deriveKey(pin, salt);
 }
 
-/**
- * Store a PIN for a profile.
- * Prefers OS keychain (safeStorage). Falls back to raw files if unavailable.
- * @param {string} profileDir  Absolute path to profile directory
- * @param {string} pin
- */
-async function setPin(profileDir, pin) {
+async function setRecord(dir, prefix, pin) {
   const salt = generateSalt();
   const key = await deriveKeyFromPin(pin, salt);
-  const hash = encrypt(VERIFICATION_TOKEN, key, salt);
-
-  const safeBlob = protectPinData(salt, hash);
-  if (safeBlob) {
-    await fs.writeFile(path.join(profileDir, 'pin.safe'), safeBlob, 'utf8');
-    // Remove legacy raw files if present
-    await fs.unlink(path.join(profileDir, 'pin.salt')).catch(() => {});
-    await fs.unlink(path.join(profileDir, 'pin.hash')).catch(() => {});
-  } else {
-    await fs.writeFile(path.join(profileDir, 'pin.salt'), salt);
-    await fs.writeFile(path.join(profileDir, 'pin.hash'), hash);
-  }
+  await saveRecord(dir, prefix, salt, encrypt(VERIFICATION_TOKEN, key, salt));
+  return key;
 }
 
-/**
- * Store a decoy PIN for a profile.
- * Prefers OS keychain (safeStorage). Falls back to raw files if unavailable.
- * @param {string} profileDir
- * @param {string} decoyPin
- */
-async function setDecoyPin(profileDir, decoyPin) {
-  const salt = generateSalt();
-  const key = await deriveKeyFromPin(decoyPin, salt);
-  const hash = encrypt(VERIFICATION_TOKEN, key, salt);
-
-  const safeBlob = protectPinData(salt, hash);
-  if (safeBlob) {
-    await fs.writeFile(path.join(profileDir, 'pin-decoy.safe'), safeBlob, 'utf8');
-    await fs.unlink(path.join(profileDir, 'pin-decoy.salt')).catch(() => {});
-    await fs.unlink(path.join(profileDir, 'pin-decoy.hash')).catch(() => {});
-  } else {
-    await fs.writeFile(path.join(profileDir, 'pin-decoy.salt'), salt);
-    await fs.writeFile(path.join(profileDir, 'pin-decoy.hash'), hash);
-  }
-}
+const setPin = (dir, pin) => setRecord(dir, 'pin', pin);
+const setDecoyPin = (dir, pin) => setRecord(dir, 'pin-decoy', pin);
 
 /**
  * Remove the PIN from a profile (all storage forms).
@@ -236,58 +165,21 @@ async function verifyPin(profileDir, pin) {
  * @returns {Promise<Buffer>}
  */
 async function deriveProfileKey(profileDir, pin) {
-  // Try keychain blob first (contains the salt)
-  try {
-    const safeBlob = await fs.readFile(path.join(profileDir, 'pin.safe'), 'utf8');
-    const recovered = recoverPinData(safeBlob);
-    if (recovered) return deriveKeyFromPin(pin, recovered.salt);
-  } catch {}
-  // Fall back to raw salt file
-  const salt = await fs.readFile(path.join(profileDir, 'pin.salt'));
+  const { salt } = await readRecord(profileDir, 'pin');
   return deriveKeyFromPin(pin, salt);
 }
 
-// ── helpers ──────────────────────────────────────────────────────────────────
-
-async function tryVerify(profileDir, prefix, pin) {
-  try {
-    let salt, hash;
-
-    // 1. Try OS keychain (.safe blob)
-    try {
-      const safeBlob = await fs.readFile(path.join(profileDir, `${prefix}.safe`), 'utf8');
-      const recovered = recoverPinData(safeBlob);
-      if (recovered) {
-        salt = recovered.salt;
-        hash = recovered.hash;
-      }
-    } catch {}
-
-    // 2. Fall back to raw files
-    if (!salt || !hash) {
-      salt = await fs.readFile(path.join(profileDir, `${prefix}.salt`));
-      hash = await fs.readFile(path.join(profileDir, `${prefix}.hash`));
-    }
-
-    const key = await deriveKeyFromPin(pin, salt);
-    const plaintext = decrypt(hash, key);
-    const isValid = plaintext.equals(VERIFICATION_TOKEN);
-
-    // 3. Migrate raw files → keychain on first successful verify
-    if (isValid) {
-      const safePath = path.join(profileDir, `${prefix}.safe`);
-      const safeBlob = protectPinData(salt, hash);
-      if (safeBlob) {
-        await fs.writeFile(safePath, safeBlob, 'utf8').catch(() => {});
-        await fs.unlink(path.join(profileDir, `${prefix}.salt`)).catch(() => {});
-        await fs.unlink(path.join(profileDir, `${prefix}.hash`)).catch(() => {});
-      }
-    }
-
-    return isValid;
-  } catch {
-    return false;
-  }
+async function tryVerify(dir, prefix, pin) {
+  const record = await readRecord(dir, prefix);
+  if (!record) return false;
+  const { salt, hash, migrate } = record;
+  const key = await deriveKeyFromPin(pin, salt);
+  let plaintext;
+  try { plaintext = decrypt(hash, key); }
+  catch { return false; }
+  if (!plaintext.equals(VERIFICATION_TOKEN)) return false;
+  if (migrate) await saveRecord(dir, prefix, salt, hash);
+  return true;
 }
 
 module.exports = {

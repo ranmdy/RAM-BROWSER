@@ -1,4 +1,5 @@
 'use strict';
+const keychain = require('./mock-keychain');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,8 +25,8 @@ test('setup: init creates a default Personal profile', async () => {
   assert.equal(profiles[0].name, 'Personal');
   assert.equal(profiles[0].color, '#a78bfa');
   assert.equal(profiles[0].hasPin, false);
-  // PIN-less profiles store a base64 encryption key
-  assert.ok(typeof profiles[0].keyBase64 === 'string');
+  // Only an OS-protected key is persisted.
+  assert.ok(profiles[0].keySafe && !profiles[0].keyBase64);
 });
 
 test('init is idempotent (calling again does not create a second default)', async () => {
@@ -48,7 +49,7 @@ test('createProfile adds a profile to the list', async () => {
   const p = await manager.createProfile({ name: 'Work', color: '#30d158' });
   assert.equal(p.name, 'Work');
   assert.equal(p.hasPin, false);
-  assert.ok(typeof p.keyBase64 === 'string');
+  assert.ok(p.keySafe && !p.keyBase64);
 
   const profiles = await manager.listProfiles();
   assert.equal(profiles.length, 2);
@@ -58,7 +59,7 @@ test('createProfile adds a profile to the list', async () => {
 test('createProfile with PIN sets hasPin and clears keyBase64', async () => {
   const p = await manager.createProfile({ name: 'Secure', pin: '123456' });
   assert.equal(p.hasPin, true);
-  assert.equal(p.keyBase64, null);
+  assert.equal(p.keyBase64, undefined);
 
   const inList = (await manager.listProfiles()).find((x) => x.name === 'Secure');
   assert.ok(inList);

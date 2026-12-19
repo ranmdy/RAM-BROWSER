@@ -1,4 +1,5 @@
 'use strict';
+const keychain = require('./mock-keychain');
 
 /**
  * argon2-pin.test.js

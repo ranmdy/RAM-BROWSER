@@ -113,7 +113,8 @@ contextBridge.exposeInMainWorld('phantom', {
 
   // ── PIN ──────────────────────────────────────────────────────────────────────
   pin: {
-    verify:   (uuid, pin) => ipcRenderer.invoke('pin:verify',     { uuid, pin }),
+    limit: () => ipcRenderer.invoke('security:pin-limit'),
+    setLimit: (n, migrate = false) => ipcRenderer.invoke('security:set-pin-limit', n, migrate),
     set:      (uuid, pin, current) => ipcRenderer.invoke('pin:set', {uuid,pin,current}),
     setDecoy: (uuid, pin, current) => ipcRenderer.invoke('pin:set-decoy', {uuid,pin,current})
   },

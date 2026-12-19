@@ -253,21 +253,6 @@ $('#uhUnlockBtn').addEventListener('click', async () => {
 });
 
 // ── PIN overlay ───────────────────────────────────────────────────────────────
-let pinFailCount = 0;
-let PIN_PANIC_THRESHOLD = 5; // updated from settings in applyLiveSettings
-let pinLockoutUntil = 0;
-
-function pinLockoutDuration(n) { return Math.min(60 * Math.pow(2, n - 1), 3600) * 1000; }
-function isPinLockedOut() { return Date.now() < pinLockoutUntil; }
-
-function startPinLockout() {
-  const dur = pinLockoutDuration(pinFailCount);
-  pinLockoutUntil = Date.now() + dur;
-  const secs = Math.round(dur / 1000);
-  showToast(`PIN locked for ${secs >= 60 ? Math.round(secs / 60) + ' min' : secs + 's'}.`, Math.min(dur, 5000));
-  const dots = $('.pin-dots'); if (dots) dots.style.opacity = '0.35';
-}
-
 function updatePinDots() {
   $$('.pdot').forEach((d, i) => d.classList.toggle('filled', i < pinBuffer.length));
 }
@@ -320,39 +305,31 @@ document.addEventListener('keydown', (e) => {
 
 async function submitPin() {
   if (!hasBridge) return;
-  if (isPinLockedOut()) {
-    showToast(`PIN locked. Wait ${Math.ceil((pinLockoutUntil - Date.now()) / 1000)}s.`);
-    pinBuffer = ''; updatePinDots(); return;
-  }
   const pin = pinBuffer;
   pinBuffer = ''; updatePinDots();
   try {
     if (lockScreenMode) {
-      const r = await window.phantom.security.unlock(currentProfile?.uuid, pin);
+      const { result: r, error } = await window.phantom.security.unlock(currentProfile?.uuid, pin);
       if (r === 'valid' || r === 'decoy') {
-        pinFailCount = 0; lockScreenMode = false;
+        lockScreenMode = false;
         $('#pinOverlay').classList.remove('show');
         hideFocusBlur();
         if (awaitingStartup && r === 'valid') await startBrowsing();
         awaitingStartup = false;
       } else {
-        pinFailCount++;
-        if (pinFailCount >= PIN_PANIC_THRESHOLD) { pinFailCount = 0; pinLockoutUntil = 0; showToast('Too many wrong attempts — triggering panic wipe.'); triggerPanic(); }
-        else { startPinLockout(); showToast(`Incorrect PIN (${PIN_PANIC_THRESHOLD - pinFailCount} left before panic)`); }
+        showToast(error || 'Unable to unlock. Try again.', 6000);
       }
     } else if (profilePendingUuid) {
       const result = await window.phantom.profiles.switch(profilePendingUuid, pin);
       if (result.result === 'ok' || result.result === 'decoy') {
-        pinFailCount = 0; pinLockoutUntil = 0; profilePendingUuid = null;
+        profilePendingUuid = null;
         currentProfile = result.profile;
         $('#pinOverlay').classList.remove('show');
         updateActiveProfileChip(result.profile);
         resetToDashboard();
         showToast(`Switched to ${result.profile?.name}`);
       } else {
-        pinFailCount++;
-        if (pinFailCount >= PIN_PANIC_THRESHOLD) { pinFailCount = 0; pinLockoutUntil = 0; showToast('Too many wrong attempts — triggering panic wipe.'); triggerPanic(); }
-        else { startPinLockout(); showToast(`Incorrect PIN (${PIN_PANIC_THRESHOLD - pinFailCount} left before panic)`); }
+        showToast(result.error || 'Unable to unlock. Try again.', 6000);
       }
     }
   } catch (err) { showToast(err.message); }
@@ -1312,7 +1289,7 @@ function applySettingsToUI() {
   const urlRow = $('#sCustomUrlRow'); if (urlRow) urlRow.style.display = cur === 'custom' ? '' : 'none';
 
   // Security
-  set('#sPinAttempts',       String(s.pinAttempts || 5), 'value');
+  if (hasBridge) phantom.pin.limit().then(n => set('#sPinAttempts', String(n), 'value'));
   set('#sAutoLock',          s.autoLock !== false);
   set('#sBlurDelay',         s.blurDelay       != null ? String(s.blurDelay)       : '300',      'value');
   set('#sBlackoutTimeout',   s.blackoutTimeout != null ? String(s.blackoutTimeout) : '120',      'value');
@@ -1348,7 +1325,7 @@ function applyLiveSettings(s) {
   const pb = $('#btnPanic'); if (pb) pb.style.display = s.panicVisible === false ? 'none' : '';
   refreshSearch();
   // PIN panic threshold
-  PIN_PANIC_THRESHOLD = Number(s.pinAttempts) || 5;
+
   // Push toggleable flags to main process
   if (hasBridge) {
     window.phantom?.settings?.setWipeOnQuit?.(!!s.wipeOnQuit);
@@ -1393,9 +1370,11 @@ async function initSettings() {
   $('#sRestoreTabs')?.addEventListener('change', (e) => { saveSettings({restoreTabs:e.target.checked}); _doSnapshotTabs(); });
 
   // ── Security ──
-  $('#sPinAttempts')?.addEventListener('change', (e) => {
-    PIN_PANIC_THRESHOLD = Number(e.target.value);
-    saveSettings({pinAttempts: PIN_PANIC_THRESHOLD});
+  if (hasBridge) await phantom.pin.setLimit(Number(loadSettings().pinAttempts) || 5, true);
+  $('#sPinAttempts')?.addEventListener('change', async (e) => {
+    const input = e.target;
+    try { input.value = await phantom.pin.setLimit(Number(input.value)); }
+    catch { input.value = await phantom.pin.limit(); showToast('Could not save PIN limit.'); }
   });
   $('#sAutoLock')?.addEventListener('change', (e) => {
     saveSettings({ autoLock: e.target.checked });
@@ -1418,12 +1397,7 @@ async function initSettings() {
     if (!/^\d{4,6}$/.test(nw)) return showToast('PIN must be 4–6 digits.');
     if (!hasBridge)  return showToast('Run npm start to save PIN.');
     try {
-      // If profile already has a PIN, verify the current one first
-      if (currentProfile?.hasPin) {
-        if (!cur) return showToast('Enter your current PIN to change it.');
-        const v = await window.phantom.pin.verify(currentProfile?.uuid, cur);
-        if (v !== 'valid') return showToast('Current PIN is incorrect.');
-      }
+      if (currentProfile?.hasPin && !cur) return showToast('Enter your current PIN to change it.');
       const r = await window.phantom.pin.set(currentProfile?.uuid, nw, cur);
       if (r && r.ok === false) return showToast(r.error || 'Could not set PIN.');
       // Keep local state in sync so the lock overlay sizes correctly
@@ -1446,8 +1420,6 @@ async function initSettings() {
     }
     if (!hasBridge)  return showToast('Run npm start to save PIN.');
     try {
-      const v = await window.phantom.pin.verify(currentProfile?.uuid, cur);
-      if (v !== 'valid') return showToast('Current PIN is incorrect.');
       const r = await window.phantom.pin.setDecoy(currentProfile?.uuid, nw, cur);
       if (r && r.ok === false) return showToast(r.error || 'Could not set decoy PIN.');
       ['#sDecoyPinCurrent','#sDecoyPinNew','#sDecoyPinConfirm'].forEach((id) => { const el = $(id); if (el) el.value = ''; });
@@ -1587,6 +1559,7 @@ async function initSettings() {
     if (!storageState?.remember) await phantom.wipe.setInterval(24);
     await phantom.vault.setMode('locked');
     await phantom.security.setContentProtection(true);
+    await phantom.pin.setLimit(5);
     localStorage.removeItem(SETTINGS_KEY);
     applySettingsToUI();
     showToast('All settings reset to defaults.');

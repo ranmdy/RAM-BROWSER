@@ -194,3 +194,23 @@ test('container wipe removes the selected saved session only',async()=>{
   await page.click('[data-space=work]');
   await visit('/work','Guest none empty');
 });
+
+test('failed PIN changes and unlocks share a cooldown across windows and restarts', async()=>{
+  const uuid = await page.evaluate(async()=>{
+    const {uuid} = await phantom.profiles.active();
+    await phantom.pin.setLimit(3);
+    if (!(await phantom.pin.set(uuid,'2914')).ok) throw Error('PIN setup failed');
+    return uuid;
+  });
+  const opened = app.waitForEvent('window');
+  await app.evaluate(({Menu})=>Menu.getApplicationMenu().items.find(i=>i.label==='File')
+    .submenu.items.find(i=>i.label==='New Window').click());
+  const other = await opened;
+  await expect(other.locator('#pinOverlay')).toBeVisible();
+  expect((await page.evaluate(uuid=>phantom.pin.set(uuid,'2412','5000'),uuid)).result).toBe('invalid-pin');
+  expect((await other.evaluate(uuid=>phantom.security.unlock(uuid,'2914'),uuid)).result).toBe('locked');
+  await restart();
+  expect(await page.evaluate(()=>phantom.pin.limit())).toBe(3);
+  expect((await page.evaluate(uuid=>phantom.security.unlock(uuid,'2914'),uuid)).result).toBe('locked');
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+});

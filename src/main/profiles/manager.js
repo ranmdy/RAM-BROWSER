@@ -1,78 +1,38 @@
 'use strict';
 
-/**
- * Profile manager for Ram Browser.
- *
- * Disk layout (under app.getPath('userData')):
- *
- *   profiles/
- *     profiles-index.json          ← plain JSON index (names, colors, flags)
- *     <uuid>/
- *       prefs.enc                  ← encrypted profile prefs
- *       pin.salt + pin.hash        ← real PIN files (optional)
- *       pin-decoy.salt + .hash     ← decoy PIN files (optional)
- *       tab-snapshot.enc           ← encrypted tab state (written by tab-snapshot.js)
- *
- * The index is NOT encrypted because it only contains display metadata
- * (name, color, hidden flag). Sensitive data lives in encrypted prefs.enc.
- *
- * Profile keys: for profiles without a PIN, a random key is generated and
- * protected with Electron's safeStorage (OS Keychain on macOS, DPAPI on
- * Windows, libsecret on Linux). The encrypted blob is stored in `keySafe`
- * in the index. On first launch or if safeStorage is unavailable, falls
- * back to storing the raw key in `keyBase64`.
- */
-
+// Profile metadata stays readable. PIN-less keys are sealed by the OS.
+// Legacy keys migrate in one atomic index replacement before any window opens.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { generateKey, encryptJson, decryptJson } = require('./encryption');
 const { hasPin, verifyPin, deriveProfileKey, setPin, setDecoyPin } = require('./pin');
 
-// Electron safeStorage — machine-bound key protection via OS keychain.
-// Available after app:ready. Falls back to plain base64 if unavailable.
-let _safeStorage = null;
-function getSafeStorage() {
-  if (_safeStorage !== null) return _safeStorage;
-  try {
-    const { safeStorage } = require('electron');
-    _safeStorage = (safeStorage?.isEncryptionAvailable?.() ?? false) ? safeStorage : null;
-  } catch {
-    _safeStorage = null;
-  }
-  return _safeStorage;
+const { seal, unseal, replaceFile } = require('./secure-store');
+
+function decodeKey(encoded) {
+  const key = Buffer.from(encoded, 'base64');
+  if (key.length !== 32 || key.toString('base64') !== encoded) throw Error('Invalid profile key');
+  return key;
 }
 
-/**
- * Protect a 32-byte key Buffer using OS keychain (safeStorage).
- * Returns a hex string of the encrypted blob, or null if unavailable.
- * @param {Buffer} key
- * @returns {string|null}
- */
-function protectKey(key) {
-  const ss = getSafeStorage();
-  if (!ss) return null;
-  try {
-    return ss.encryptString(key.toString('base64')).toString('hex');
-  } catch {
-    return null;
+async function migrateKeys(index) {
+  let changed = false;
+  for (const profile of index.profiles) {
+    if (!profile.hasPin && profile.keyBase64) {
+      const key = decodeKey(profile.keyBase64);
+      if (profile.keySafe) {
+        if (!(await resolveKey(profile)).equals(key)) throw Error('Conflicting profile keys');
+      } else {
+        profile.keySafe = await seal(key.toString('base64'));
+      }
+    }
+    if ('keyBase64' in profile) {
+      delete profile.keyBase64;
+      changed = true;
+    }
   }
-}
-
-/**
- * Recover a key protected with protectKey().
- * @param {string} hexBlob
- * @returns {Buffer|null}
- */
-function recoverKey(hexBlob) {
-  const ss = getSafeStorage();
-  if (!ss || !hexBlob) return null;
-  try {
-    const decrypted = ss.decryptString(Buffer.from(hexBlob, 'hex'));
-    return Buffer.from(decrypted, 'base64');
-  } catch {
-    return null;
-  }
+  if (changed) await saveIndex(index);
 }
 
 let profilesRoot;  // set via init()
@@ -95,6 +55,7 @@ async function init(userDataPath) {
 
   // Create default profile if none exist
   const index = await loadIndex();
+  await migrateKeys(index);
   if (index.profiles.length === 0) {
     await createProfile({ name: DEFAULT_PROFILE_NAME, color: DEFAULT_PROFILE_COLOR });
   }
@@ -117,15 +78,8 @@ async function loadIndex() {
 }
 
 async function saveIndex(index) {
+  await replaceFile(path.join(profilesRoot, 'profiles-index.json'), JSON.stringify(index, null, 2));
   indexCache = index;
-  const indexPath = path.join(profilesRoot, 'profiles-index.json');
-  const temp = indexPath + '.' + crypto.randomUUID() + '.tmp';
-  try {
-    await fs.writeFile(temp, JSON.stringify(index, null, 2), { mode: 0o600 });
-    await fs.rename(temp,indexPath);
-  } finally {
-    await fs.rm(temp,{force:true});
-  }
 }
 
 // ── profile CRUD ──────────────────────────────────────────────────────────────
@@ -146,7 +100,9 @@ async function createProfile(opts = {}) {
 
   const uuid = crypto.randomUUID();
   const profileDir = path.join(profilesRoot, uuid);
-  await fs.mkdir(profileDir, { recursive: true });
+  const generated = pin ? null : generateKey();
+  const keySafe = pin ? null : await seal(generated.toString('base64'));
+  await fs.mkdir(profileDir, { recursive: true, mode: 0o700 });
 
   let hasPinFlag = false;
   let hasDecoyFlag = false;
@@ -162,7 +118,7 @@ async function createProfile(opts = {}) {
     hasPinFlag = true;
     key = await deriveProfileKey(profileDir, pin);
   } else {
-    key = generateKey();
+    key = generated;
   }
 
   if (decoyPin) {
@@ -176,7 +132,7 @@ async function createProfile(opts = {}) {
   const prefs = defaultPrefs(name, color);
   await writePrefs(uuid, prefs, key);
 
-  const keySafe = pin ? null : protectKey(key);
+
   const descriptor = {
     uuid,
     name: prefs.name,
@@ -187,10 +143,7 @@ async function createProfile(opts = {}) {
     hasDecoy: hasDecoyFlag,
     decoyTargetUuid: decoyTargetUuid || null,
     createdAt: Date.now(),
-    // For PIN-less profiles: protect key with OS keychain (safeStorage).
-    // Falls back to plain base64 if safeStorage is unavailable.
-    keySafe,
-    keyBase64: pin || keySafe ? null : key.toString('base64')
+    keySafe
   };
 
   const index = await loadIndex();
@@ -240,7 +193,7 @@ async function getActiveProfile() {
  * @param {string} [pin]  Required if the profile has a PIN
  * @returns {Promise<{result: 'ok'|'decoy'|'pin-required'|'invalid-pin', profile: object|null, key: Buffer|null}>}
  */
-async function switchProfile(uuid, pin) {
+async function switchProfile(uuid, pin, verified) {
   const profile = await getProfile(uuid);
   if (!profile) throw new Error(`Profile not found: ${uuid}`);
 
@@ -250,7 +203,7 @@ async function switchProfile(uuid, pin) {
   if (profile.hasPin) {
     if (!pin) return { result: 'pin-required', profile: null, key: null };
 
-    const verification = await verifyPin(profileDir, pin);
+    const verification = verified ?? await verifyPin(profileDir, pin);
 
     if (verification === 'decoy') {
       // Load the decoy target instead (silently)
@@ -268,7 +221,7 @@ async function switchProfile(uuid, pin) {
       return { result: 'invalid-pin', profile: null, key: null };
     }
 
-    if (verification === 'invalid') {
+    if (verification !== 'valid') {
       return { result: 'invalid-pin', profile: null, key: null };
     }
 
@@ -418,18 +371,11 @@ async function activateProfile(uuid) {
   await saveIndex(index);
 }
 
-async function resolveKey(profile, _pin) {
-  if (!profile) return null;
-  // Prefer OS-keychain-protected key
-  if (profile.keySafe) {
-    const key = recoverKey(profile.keySafe);
-    if (key) return key;
-  }
-  // Fallback: plain base64 (legacy / safeStorage unavailable)
-  if (profile.keyBase64) {
-    return Buffer.from(profile.keyBase64, 'base64');
-  }
-  return null;
+async function resolveKey(profile) {
+  if (!profile || profile.hasPin) return null;
+  if (!profile.keySafe) throw Error('Missing protected profile key');
+  const { result } = await unseal(profile.keySafe);
+  return decodeKey(result);
 }
 
 // ── hidden profile unlock-phrase ─────────────────────────────────────────────
@@ -471,8 +417,8 @@ async function unlockHiddenProfile(phrase) {
       const plain = decrypt(hash, key);
       if (plain.equals(UNLOCK_TOKEN)) {
         if (profile.hasPin) return { profile, needsPin:true };
+        const profileKey = await resolveKey(profile);
         await activateProfile(profile.uuid);
-        const profileKey = await resolveKey(profile, null);
         return { profile, key: profileKey };
       }
     } catch {

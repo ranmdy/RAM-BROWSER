@@ -5,7 +5,7 @@ const path = require('node:path');
 
 // ── profiles ──────────────────────────────────────────────────────────────────
 const profileManager = require('./profiles/manager');
-const { verifyPin, setPin, setDecoyPin, deriveProfileKey } = require('./profiles/pin');
+const { verifyPin, setPin, setDecoyPin } = require('./profiles/pin');
 const { createSnapshotManager, clearSnapshotFiles } = require('./privacy/tab-snapshot');
 
 // ── privacy ───────────────────────────────────────────────────────────────────
@@ -34,6 +34,26 @@ let quitting = false;
 // Test hook: point userData at a scratch dir so e2e runs never touch the
 // real profiles/prefs on this machine.
 if (process.env.RAM_USER_DATA) app.setPath('userData', process.env.RAM_USER_DATA);
+
+// One writer per userData directory, including counters and profile migrations.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+});
+
+const { createPinGuard } = require('./profiles/pin-guard');
+const pinGuard = createPinGuard({
+  root: path.join(app.getPath('userData'), 'profiles'),
+  async wipe(uuid) {
+    if (uuid === activeProfileUuid) return performPanic();
+    // Failed attempts to enter a different profile must never wipe the
+    // unrelated session currently in the foreground.
+    const profile = await profileManager.getProfile(uuid);
+    if (!profile) throw Error('Unknown profile');
+    await clearSnapshotFiles(profileManager.profileDir(uuid));
+    if (profile.rememberSignIns) await Promise.all([...partitionsFor(uuid,true).values()].map(clearPartition));
+  }
+});
 
 let proxyUrl = process.env.RAM_PROXY_URL || process.env.PHANTOM_PROXY_URL || '';
 const enforceProxy = process.env.RAM_REQUIRE_VPN === '1';
@@ -1080,6 +1100,9 @@ app.whenReady().then(async () => {
 
   // 2. Init profile manager (creates default profile if needed)
   await profileManager.init(app.getPath('userData'));
+  for (const profile of await profileManager.listProfiles(true)) {
+    if (profile.hasPin) await pinGuard.recover(profile.uuid);
+  }
 
   // Rebuild the menu now that profiles exist (New Profile Window submenu)
   await refreshAppMenu();
@@ -1088,7 +1111,7 @@ app.whenReady().then(async () => {
   const activeProfile = await profileManager.getActiveProfile();
   if (activeProfile) {
     isScreenLocked = !!activeProfile.hasPin;
-    // Resolve key for PIN-less profiles (OS keychain first, base64 fallback)
+    // Never create a replacement key when secure storage is unavailable.
     const key = isScreenLocked ? null : await profileManager.resolveKey(activeProfile);
     await activateProfile(activeProfile, key);
   }
@@ -1141,7 +1164,11 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
 }).catch((err) => {
-  console.error('[startup]', err);
+  console.error('[startup]', err.code || 'Initialization failed');
+  if (process.env.NODE_ENV !== 'test') dialog.showErrorBox('RAM could not start',
+    err.code === 'KEYCHAIN_UNAVAILABLE' ? err.message :
+      'Check profile storage and disk access, then restart RAM. Existing profiles have not been reset.');
+  app.exit(1);
 });
 
 app.on('window-all-closed', () => {
@@ -1159,6 +1186,7 @@ app.on('before-quit', async e => {
   const wipe = rememberSignIns ? savedWipeOnQuit : wipeOnQuit;
   try {
     if (activeProfileUuid) wipeEngine.cancel(activeProfileUuid);
+    await pinGuard.flush();
     await panicPromise;
     for (const uuid of pendingQuitWipes) {
       await Promise.all([clearSnapshotFiles(profileManager.profileDir(uuid)),
@@ -1473,15 +1501,20 @@ handle('profiles:create', async (_e, opts) => {
   return { uuid: profile.uuid, name: profile.name, color: profile.color };
 });
 
-handle('profiles:switch', (e, args) => {
+handleAuth('profiles:switch', (e, args) => {
   if (winStateFor(e.sender).profile || isScreenLocked) return { result:'busy' };
   return switchActive(args);
 });
-async function switchActive({ uuid, pin }) {
+async function switchActive({ uuid, pin }, verified) {
   if (quitting || profileSwitchInProgress || resetting || panicPromise) return { result: 'busy', error: 'Profile switch already in progress' };
   profileSwitchInProgress = true;
   try {
-  const result = await profileManager.switchProfile(uuid, pin);
+  if (!verified && pin && (await profileManager.getProfile(uuid))?.hasPin) {
+    const checked = await checkPin(uuid, pin);
+    if (!['valid', 'decoy'].includes(checked.result)) return checked;
+    verified = checked.result;
+  }
+  const result = await profileManager.switchProfile(uuid, pin, verified);
   if (result.result === 'ok') {
     activeProfileIsDecoy = false;
     await activateProfile(result.profile, result.key);
@@ -1617,28 +1650,32 @@ handle('profiles:delete', async (e, uuid) => {
 });
 
 // PIN
-handle('pin:verify', async (_e, { uuid, pin }) => {
-  if (uuid !== activeProfileUuid) return 'invalid';
-  const dir = profileManager.profileDir(uuid);
-  const result = await verifyPin(dir, pin);
-  // Self-heal profiles created before pinLength was recorded so the PIN
-  // overlay renders the right number of dots. Never store the decoy length —
-  // the decoy must stay indistinguishable from the real PIN.
-  if (result === 'valid') {
-    try {
-      const profile = await profileManager.getProfile(uuid);
-      if (profile && profile.pinLength !== String(pin).length) {
-        await profileManager.updateProfile(uuid, { pinLength: String(pin).length });
-      }
-    } catch {}
-  }
-  return result;
+function handleAuth(channel, handler) {
+  handle(channel, (event, args) => pinGuard.queue(async () => {
+    if (quitting || (isScreenLocked && channel !== 'security:unlock')) return { ok:false, result:'busy', error:'Profile locked.' };
+    return handler(event, args);
+  }));
+}
+
+async function checkPin(uuid, pin, realOnly = false) {
+  if (typeof pin !== 'string' || !/^\d{4,6}$/.test(pin)) return { result:'invalid-pin', error:'Enter a 4–6 digit PIN.' };
+  return pinGuard.check(uuid, async () => {
+    const verdict = await verifyPin(profileManager.profileDir(uuid), pin);
+    return realOnly && verdict === 'decoy' ? 'invalid' : verdict;
+  });
+}
+
+handle('security:pin-limit', () => pinGuard.limit());
+handle('security:set-pin-limit', (e, n, migrate) => {
+  if (winStateFor(e.sender).profile || (isScreenLocked && !migrate)) return pinGuard.limit();
+  return pinGuard.setLimit(n, !!migrate);
 });
 
-handle('pin:set', async (e, { uuid, pin, current }) => {
+handleAuth('pin:set', async (e, { uuid, pin, current }) => {
   if (uuid !== activeProfileUuid || winStateFor(e.sender).profile) return {ok:false,error:'Switch to this profile first.'};
-  if (activeProfileHasPin && (!current || await verifyPin(profileManager.profileDir(uuid),current) !== 'valid')) {
-    return {ok:false,error:'Current PIN is incorrect.'};
+  if (activeProfileHasPin) {
+    const checked = await checkPin(uuid, current, true);
+    if (checked.result !== 'valid') return {ok:false, ...checked};
   }
   // The overlay renders 4–6 dot slots — a PIN outside that range could never
   // be entered again, permanently locking the profile.
@@ -1662,12 +1699,12 @@ handle('pin:set', async (e, { uuid, pin, current }) => {
   }
 
   await tabSnapshotManager?.flush();
-  await setPin(dir, pin);
+  const newKey = await setPin(dir, pin);
 
   // Re-encrypt prefs under the PIN-derived key and destroy the stored key
   // material — leaving keySafe/keyBase64 in the index would let anyone
   // recover the profile key without the PIN (defeats PIN-at-rest protection).
-  const newKey = await deriveProfileKey(dir, pin);
+
   if (prefs && Object.keys(prefs).length) {
     await profileManager.writePrefs(uuid, prefs, newKey);
   }
@@ -1676,8 +1713,7 @@ handle('pin:set', async (e, { uuid, pin, current }) => {
     // Dot count for the PIN overlay. Length (4–6) is weak metadata; the
     // overlay would reveal it on unlock anyway.
     pinLength: String(pin).length,
-    keySafe: null,
-    keyBase64: null
+    keySafe: null
   });
 
   // Re-encrypt the existing tab snapshot under the PIN-derived key so
@@ -1704,9 +1740,10 @@ handle('pin:set', async (e, { uuid, pin, current }) => {
   return { ok: true };
 });
 
-handle('pin:set-decoy', async (e, { uuid, pin, current }) => {
-  if (!current || uuid !== activeProfileUuid || winStateFor(e.sender).profile ||
-      await verifyPin(profileManager.profileDir(uuid),current) !== 'valid') return {ok:false,error:'Current PIN is incorrect.'};
+handleAuth('pin:set-decoy', async (e, { uuid, pin, current }) => {
+  if (!activeProfileHasPin || uuid !== activeProfileUuid || winStateFor(e.sender).profile) return {ok:false,error:'Set a PIN first.'};
+  const checked = await checkPin(uuid, current, true);
+  if (checked.result !== 'valid') return {ok:false, ...checked};
   if (!/^\d{4,6}$/.test(String(pin))) return { ok: false, error: 'PIN must be 4–6 digits' };
   // The decoy must be the same length as the real PIN: the overlay
   // auto-submits at the real PIN's length, and a length difference would be
@@ -1756,18 +1793,21 @@ function lockGlobal(reason) {
 }
 listen('security:lock-now', e => { if (!winStateFor(e.sender).profile) lockGlobal('inactivity'); });
 
-handle('security:unlock', async (e, {uuid,pin}) => {
-  if (winStateFor(e.sender).profile || uuid !== activeProfileUuid) return 'invalid';
-  const result = await verifyPin(profileManager.profileDir(uuid),pin);
-  if (result === 'invalid') return result;
-  if (result === 'decoy' || !activeProfileKey) {
-    const change = await switchActive({uuid,pin});
-    if (!['ok','decoy'].includes(change.result)) return 'invalid';
+handleAuth('security:unlock', async (e, {uuid,pin}) => {
+  if (winStateFor(e.sender).profile || uuid !== activeProfileUuid || !activeProfileHasPin) return {result:'busy'};
+  const checked = await checkPin(uuid,pin);
+  if (!['valid', 'decoy'].includes(checked.result)) return checked;
+  if (checked.result === 'decoy' || !activeProfileKey) {
+    const change = await switchActive({uuid,pin}, checked.result);
+    if (!['ok','decoy'].includes(change.result)) return change;
+  }
+  if (checked.result === 'valid' && (await profileManager.getProfile(uuid))?.pinLength !== pin.length) {
+    await profileManager.updateProfile(uuid, {pinLength:pin.length});
   }
   isScreenLocked = false;
   notifyStoragePolicy();
   flushNotificationQueue();
-  return result;
+  return checked;
 });
 
 // Tab snapshot — primary window only. Secondary windows (same-profile "New

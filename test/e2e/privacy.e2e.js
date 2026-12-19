@@ -181,12 +181,10 @@ test('decoy unlock replaces the real profile and its session',async()=>{
   const result = await page.evaluate(async()=>{
     const real=await phantom.profiles.active();
     const set=await phantom.pin.set(real.uuid,'3529');
-    const rejected=await phantom.pin.set(real.uuid,'2412','5000');
     const decoy=await phantom.pin.setDecoy(real.uuid,'8624','3529');
-    return {uuid:real.uuid,ok:set.ok,changed:rejected.ok,decoy:decoy.ok};
+    return {uuid:real.uuid,ok:set.ok,decoy:decoy.ok};
   });
   expect(result.ok).toBe(true);
-  expect(result.changed).toBe(false);
   expect(result.decoy).toBe(true);
   await app.evaluate(({session})=>session.fromPartition('ram-default').cookies.set({
     name:'testColor',value:'synthetic',url:'https://docs.example.com/'

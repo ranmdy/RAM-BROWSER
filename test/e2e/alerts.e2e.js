@@ -203,3 +203,87 @@ test('a Discord badge increase behind the PIN triggers one generic alert even wi
   await expect.poll(delivered).toHaveLength(2);
   expect((await delivered()).map(n=>n.body)).toEqual(Array(2).fill('You have a new notification.'));
 });
+
+test('artwork and tone can be mixed, survive restart and stay in the selected profile',async()=>{
+  const personal = await page.evaluate(()=>phantom.profiles.active());
+  await page.click('#btnSettings');
+  await page.click('[data-section=notifications]');
+  await expect(page.locator('#artOptions img')).toHaveCount(6);
+  await expect(page.locator('#alertTone option')).toHaveCount(6);
+  await page.check('#artOptions input[value=bloom]');
+  await expect(page.locator('#alertPreview')).toHaveAttribute('data-art','bloom');
+  await page.selectOption('#alertTone','nova');
+  await page.click('#testPrivateAlert');
+  const [sample] = await delivered();
+  if (process.platform === 'darwin') expect(sample.sound).toBe('RamNova.wav');
+  await page.click('#settingsBack');
+  const other = await page.evaluate(async()=>{
+    const other=await phantom.profiles.create({name:'Another'});
+    await phantom.profiles.switch(other.uuid);
+    return phantom.privateAlerts.get();
+  });
+  expect(other).toMatchObject({art:'tide',tone:'ripple',enabled:false});
+  const rejected = await page.evaluate(async owner=>{
+    try { await phantom.privateAlerts.set({owner,enabled:true,locked:true,art:'dunes',tone:'signal'}); }
+    catch { return true; }
+  },personal.uuid);
+  expect(rejected).toBe(true);
+  await page.evaluate(async uuid=>{
+    await phantom.privateAlerts.set({enabled:false,locked:false,art:'beacon',tone:'petal'});
+    await phantom.profiles.switch(uuid);
+    await phantom.privateAlerts.set({enabled:true,locked:true});
+  },personal.uuid);
+  await app.close();
+  app=null;
+  await launch();
+  expect(await page.evaluate(()=>phantom.privateAlerts.get())).toMatchObject({art:'bloom',tone:'nova',enabled:true});
+  await fixture();
+  const id = await visit();
+  await signal(id);
+  await expect(page.locator('#privateBanner')).toBeVisible();
+  await expect(page.locator('#privateBanner img')).toHaveAttribute('src','src/assets/alerts/bloom.png');
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.set(uuid,'4502');
+    phantom.security.lock();
+  });
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  await expect(page.locator('#privateBanner')).toBeHidden();
+  await signal(id);
+  await expect(page.locator('#lockedAlert')).toBeVisible();
+  await expect(page.locator('#lockedAlert img')).toHaveAttribute('src','src/assets/alerts/bloom.png');
+  await expect(page.locator('#lockedAlert')).not.toContainText(personal.name);
+  await expect.poll(delivered).toHaveLength(2);
+  if (process.platform === 'darwin') expect((await delivered())[1].sound).toBe('RamNova.wav');
+});
+
+test('only built-in assets can be used, and each is present in the app',async()=>{
+  const state = await page.evaluate(()=>phantom.privateAlerts.get());
+  for(const invalid of [{art:'../../bad'},{tone:'custom.wav'},{tone:['nova']}]) {
+    expect(await page.evaluate(async value=>{
+      try { await phantom.privateAlerts.set({enabled:false,locked:false,...value}); }
+      catch { return true; }
+    },invalid)).toBe(true);
+  }
+  const sizes = await app.evaluate(({app,nativeImage},arts)=>arts.map(id=>
+    nativeImage.createFromPath(app.getAppPath()+'/src/assets/alerts/'+id+'.png').getSize()),state.artworks);
+  for (const size of sizes) expect(size).toEqual({width:512,height:512});
+  if(process.platform==='darwin') {
+    for(const tone of state.tones) {
+      await page.evaluate(async tone=>{
+        await phantom.privateAlerts.set({enabled:false,locked:false,tone});
+        await phantom.privateAlerts.test();
+      },tone);
+    }
+    const files = (await delivered()).map(item=>item.sound);
+    expect(new Set(files).size).toBe(6);
+    for (const file of files) {
+      const original = fs.readFileSync(path.resolve(__dirname,'../../build',file));
+      expect(original.readUInt32LE(40)/original.readUInt32LE(28)).toBe(3);
+      if(process.env.RAM_TEST_EXE) {
+        const resources = await app.evaluate(()=>process.resourcesPath);
+        expect(fs.readFileSync(path.join(resources,file)).equals(original)).toBe(true);
+      }
+    }
+  }
+});

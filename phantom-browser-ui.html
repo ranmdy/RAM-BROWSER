@@ -583,7 +583,21 @@
 
       <div class="settings-section" id="s-notifications">
         <div class="settings-heading">Notifications</div>
-        <div class="settings-subheading">Private alerts for this profile. Names, message text and server details stay out of the alert.</div>
+        <div class="settings-subheading">Customize alerts for <strong id="alertOwner">this profile</strong>. Messages and sender names stay private.</div>
+        <div class="s-group alert-studio">
+          <div id="alertPreview" class="alert-print" data-art="dunes"></div>
+          <fieldset id="artPicker" disabled><legend>Artwork</legend>
+            <div id="artOptions"></div>
+          </fieldset>
+          <div class="alert-audio">
+            <label for="alertTone">Tone</label>
+            <select class="s-select" id="alertTone" disabled></select>
+            <button class="s-btn primary" id="testPrivateAlert" disabled>
+              <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M2 7v2m3-5v8m3-10v12m3-9v6m3-4v2"/></svg>Test alert
+            </button>
+          </div>
+          <p role="status" id="alertFeedback"></p>
+        </div>
         <div class="s-group">
           <div class="s-group-title">Discord Web</div>
           <div class="s-row">
@@ -597,15 +611,7 @@
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordLocked" disabled><span class="s-toggle-track"></span></label>
           </div>
         </div>
-        <div class="s-group">
-          <div class="s-group-title">Alert preview</div>
-          <div class="s-row">
-            <div class="s-row-label"><strong>RAM Browser</strong><span>You have a new notification.</span></div>
-            <button class="s-btn primary" id="testPrivateAlert" disabled>Test alert</button>
-          </div>
-          <p class="engine-note" role="status" id="alertFeedback"></p>
-        </div>
-        <p class="settings-subheading">On Mac, allow notifications and sounds for RAM Browser in System Settings. Focus, volume and lock screen settings affect delivery. Discord chooses which events send alerts.</p>
+        <p class="settings-subheading">macOS controls banner layout and sound. Your artwork and tone can identify this profile to someone nearby.</p>
       </div>
 
       <!-- ── Vault ─────────────────────────────────────── -->
@@ -777,7 +783,7 @@
     </div>
     <h2>Ram Browser is locked</h2>
     <p>Enter your PIN to continue.</p>
-    <p id="lockedAlert" role="status" hidden>You have a new notification.</p>
+    <div class="alert-print" id="lockedAlert" role="status" hidden></div>
     <div class="pin-dots">
       <span class="pdot"></span><span class="pdot"></span><span class="pdot"></span>
       <span class="pdot"></span><span class="pdot"></span><span class="pdot"></span>
@@ -788,6 +794,18 @@
 
 <!-- Focus blur overlay -->
 <div id="focusBlurOverlay"><span class="blur-msg">Protected</span></div>
+
+<template id="alertPrintTemplate">
+  <img class="alert-illustration" alt="">
+  <div class="alert-copy">
+    <span class="alert-brand">
+      <svg viewBox="-2 0 72 48" width="26" height="19" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" aria-hidden="true"><path d="M18 31C-1 27 1 4 17 4c10 0 16 7 17 18C35 11 41 4 51 4c16 0 18 23-1 27M18 23c-6-1-5-11 1-10 9 2 4 25 15 30 11-5 6-28 15-30 6-1 7 9 1 10"/></svg>
+      RAM Browser
+    </span>
+    <strong>You have a new notification.</strong>
+  </div>
+</template>
+<div class="alert-print" id="privateBanner" role="status" hidden></div>
 
 <!-- Toast -->
 <div class="browser-toast" id="browserToast" role="status"></div>

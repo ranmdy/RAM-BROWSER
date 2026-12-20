@@ -14,10 +14,41 @@ function overlayOpen() {
   return overlays.some(id => document.getElementById(id)?.getClientRects().length);
 }
 
+function paintAlert(card, art) {
+  if (!card.firstElementChild) card.append($('#alertPrintTemplate').content.cloneNode(true));
+  card.dataset.art = art;
+  card.querySelector('.alert-illustration').src = 'src/assets/alerts/' + art + '.png';
+}
+
+let alertOwner = null;
 function renderAlertSettings(state) {
+  const tone = $('#alertTone');
+  const options = $('#artOptions');
+  const label = id => id[0].toUpperCase() + id.slice(1);
+  if (!options.childElementCount) {
+    for (const art of state.artworks) {
+      const tile = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'alertArt';
+      input.value = art;
+      const image = document.createElement('img');
+      image.src = 'src/assets/alerts/' + art + '.png';
+      image.alt = '';
+      tile.append(input, image, label(art));
+      options.append(tile);
+    }
+    for (const id of state.tones) tone.add(new Option(label(id),id));
+  }
+  if (alertOwner !== state.owner) $('#alertFeedback').textContent = '';
+  alertOwner = state.owner;
+  $('#alertOwner').textContent = state.writable && currentProfile?.uuid === state.owner ? currentProfile.name : 'this profile';
+  tone.value = state.tone;
+  for (const radio of options.querySelectorAll('input')) radio.checked = radio.value === state.art;
+  paintAlert($('#alertPreview'),state.art);
   $('#discordAlerts').checked = state.enabled;
   $('#discordLocked').checked = state.locked;
-  $('#discordAlerts').disabled = $('#testPrivateAlert').disabled = !state.writable;
+  $('#artPicker').disabled = tone.disabled = $('#discordAlerts').disabled = $('#testPrivateAlert').disabled = !state.writable;
   $('#discordLocked').disabled = !state.writable || !state.enabled;
 }
 
@@ -28,28 +59,53 @@ async function refreshAlerts() {
 function initAlerts() {
   const feedback = $('#alertFeedback');
   const failed = 'Could not show a desktop alert. Check notification permissions for RAM Browser.';
-  const change = async () => {
+  const change = async event => {
     const enabled = $('#discordAlerts').checked;
     const locked = enabled && $('#discordLocked').checked;
-    $('#discordAlerts').disabled = $('#discordLocked').disabled = true;
+    const art = $('#artOptions input:checked').value;
+    const tone = $('#alertTone').value;
+    const owner = alertOwner;
+    $('#artPicker').disabled = $('#alertTone').disabled = $('#testPrivateAlert').disabled =
+      $('#discordAlerts').disabled = $('#discordLocked').disabled = true;
     try {
-      const state = await phantom.privateAlerts.set({enabled,locked});
+      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner});
+      if (owner !== alertOwner) return;
       renderAlertSettings(state);
-      feedback.textContent = state.enabled ? 'Saved. Reload any Discord tabs that were open before you enabled alerts.' : 'Discord alerts are off.';
+      feedback.textContent = event.target.id === 'discordAlerts' && state.enabled ?
+        'Reload any open Discord tabs to start receiving alerts.' : 'Saved for this profile.';
     } catch { await refreshAlerts(); feedback.textContent = 'Could not save alerts. Unlock a regular profile first.'; }
   };
+  $('#artPicker').onchange = change;
+  $('#alertTone').onchange = change;
   $('#discordAlerts').onchange = change;
   $('#discordLocked').onchange = change;
+  const banner = $('#privateBanner');
+  let hideTimer;
+  const showBanner = art => {
+    paintAlert(banner,art);
+    banner.hidden = false;
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(()=>{ banner.hidden = true; },4200);
+  };
   $('#testPrivateAlert').onclick = async () => {
-    feedback.textContent = 'Test requested. Check your Mac for a banner and the three-second chime.';
+    feedback.textContent = 'Test requested. Check your Mac for the artwork and three-second chime.';
     if (!await phantom.privateAlerts.test()) feedback.textContent = failed;
   };
   phantom.privateAlerts.onChange(renderAlertSettings);
   phantom.privateAlerts.onEvent(event => {
-    if (event.clear) { $('#lockedAlert').hidden = true; return; }
-    if (lockScreenMode) { $('#lockedAlert').hidden = false; return; }
-    if (event.failed) { feedback.textContent = failed; showToast(failed); }
-    else showToast('You have a new notification.');
+    if (event.clear) {
+      clearTimeout(hideTimer);
+      banner.hidden = $('#lockedAlert').hidden = true;
+      return;
+    }
+    if (event.failed) {
+      if (!lockScreenMode) { feedback.textContent = failed; showToast(failed); }
+      return;
+    }
+    if (lockScreenMode) {
+      paintAlert($('#lockedAlert'),event.art);
+      $('#lockedAlert').hidden = false;
+    } else if (!$('#pinOverlay').classList.contains('show')) showBanner(event.art);
   });
   phantom.privateAlerts.onClick(id => {
     if (lockScreenMode || !tabs.has(id) || $('#pinOverlay').classList.contains('show')) return;

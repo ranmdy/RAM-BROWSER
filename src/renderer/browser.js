@@ -264,6 +264,7 @@ let pinExpectedLength = 6;
 function preparePinOverlay(len) {
   $('#browserToast').classList.remove('show');
   $('#browserToast').textContent = '';
+  $('#privateBanner').hidden = true;
   $('#lockedAlert').hidden = true;
   pinExpectedLength = (len >= 4 && len <= 6) ? len : 6;
   const dots = $('.pin-dots');
@@ -1600,7 +1601,7 @@ async function initSettings() {
     await phantom.pin.setLimit(5);
     await phantom.engine.reconnect(false);
     await phantom.updates.set(false);
-    if ((await phantom.privateAlerts.get()).writable) await phantom.privateAlerts.set({enabled:false,locked:false});
+    if ((await phantom.privateAlerts.get()).writable) await phantom.privateAlerts.set({enabled:false,locked:false,reset:true});
     localStorage.removeItem(SETTINGS_KEY);
     applySettingsToUI();
     showToast('All settings reset to defaults.');

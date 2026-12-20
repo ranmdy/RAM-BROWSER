@@ -1,5 +1,7 @@
 'use strict';
 
+const { notificationStyle } = require('./alert-styles');
+
 // Never include site text or metadata in an alert.
 const groupId = 'ram-private-alerts';
 const message = 'You have a new notification.';
@@ -61,7 +63,7 @@ function createPrivateAlerts({ Notification, platform = process.platform, now = 
       used = false;
     }
   }
-  function show({ focus, failed, test = false }) {
+  function show({ focus, failed, style, test = false }) {
     if (!Notification.isSupported()) return false;
     // Bound native popup spam from a runaway page. No message IDs or content
     // are used for tracking, grouping or deduplication.
@@ -74,7 +76,7 @@ function createPrivateAlerts({ Notification, platform = process.platform, now = 
       item = new Notification({
         title:'RAM Browser', body: test ? 'This is a test notification.' : message,
         groupId, silent:false,
-        ...(platform === 'darwin' ? {sound:'RamAlert.wav'} : {})
+        ...notificationStyle(style,platform)
       });
       if (pending.size >= 50) {
         const oldest = pending.values().next().value;

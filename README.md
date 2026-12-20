@@ -59,6 +59,23 @@ The engine and extension stay installed under `~/Library/Application Support/RAM
 
 The setup script pins Chrome for Testing 159.0.8154.112 and CyberGhost 10.0.0. The unpacked store build retains the original extension ID via the public key in its manifest. These local components do not auto-update. Review new vendor releases, hashes and compatibility before upgrading. An unexpected store build stops setup. Third-party binaries are excluded from Git and the app bundle.
 
+## Notification artwork and sound
+
+Open **Settings → Notifications** in the active regular profile. Pick a print, choose a tone, then use **Test alert** to send one native preview even if Discord alerts are off. Each choice saves automatically in the encrypted profile preferences. Switch profiles to customize another. The defaults cycle through six pairs. Signal is the original chime.
+
+| Artwork | Default tone |
+| --- | --- |
+| Dunes | Signal |
+| Tide | Ripple |
+| Orbit | Nova |
+| Grove | Timber |
+| Bloom | Petal |
+| Beacon | Harbor |
+
+RAM shows the illustrated alert in its toolbar and on its PIN screen. The packaged Mac app sends a square artwork attachment and a three-second sound to Notification Center. macOS controls thumbnail visibility, layout and volume. People who recognize a profile’s artwork or sound may infer which profile received an alert. Choose the same pair across profiles to keep them indistinguishable.
+
+The artwork and sound assets ship with the project. To regenerate them, run `node scripts/generate-alert-art.js` with librsvg installed and `node scripts/generate-alert.js`.
+
 ## Private Discord alerts
 
 1. In **Settings → Notifications** enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.

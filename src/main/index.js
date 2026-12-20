@@ -208,9 +208,11 @@ const notificationQueue = [];
 // Only an opted-in main document can signal an alert. Native site and
 // worker permissions remain denied, so previews cannot bypass redaction.
 const { createPrivateAlerts, createDiscordTracker, isDiscord } = require('./privacy/private-alerts');
+const { artworks, tones, defaultStyle, resolveStyle, notificationStyle } = require('./privacy/alert-styles');
 const alerts = createPrivateAlerts({ Notification });
 const alertTabs = new Map();
-let alertPrefs = {enabled:false, locked:false};
+let alertDefault = defaultStyle();
+let alertPrefs = {enabled:false, locked:false, ...alertDefault};
 let retainedRoute = false;
 
 function alertsAvailable() {
@@ -219,7 +221,11 @@ function alertsAvailable() {
 }
 function alertState(ws) {
   const writable = !!ws && !ws.profile && !isScreenLocked && alertsAvailable();
-  return { writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked };
+  return {
+    writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked,
+    owner:writable ? activeProfileUuid : null, artworks, tones,
+    ...resolveStyle(writable ? alertPrefs : null)
+  };
 }
 function notifyAlertPrefs() {
   for (const ws of windows.values()) {
@@ -277,8 +283,9 @@ function discordTitleChanged(wc, title) {
 function showDiscordAlert(tab, wc, registration) {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
-  ws.win.webContents.send('private-alert:event',{});
+  ws.win.webContents.send('private-alert:event',{art:alertPrefs.art});
   alerts.show({
+    style:alertPrefs,
     focus() {
       if (!valid()) return;
       if (ws.win.isMinimized()) ws.win.restore();
@@ -296,7 +303,13 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   const ws = winStateFor(e.sender);
   if (!ws || !alertState(ws).writable || typeof value?.enabled !== 'boolean' ||
       typeof value.locked !== 'boolean') throw Error('Unlock a regular profile first.');
-  const prefs = { enabled:value.enabled, locked:value.enabled && value.locked };
+  if ((value.owner !== undefined && value.owner !== activeProfileUuid) ||
+      (value.art !== undefined && !artworks.includes(value.art)) ||
+      (value.tone !== undefined && !tones.includes(value.tone))) throw Error('Invalid profile or alert style.');
+  const prefs = {
+    enabled:value.enabled, locked:value.enabled && value.locked,
+    ...(value.reset === true ? alertDefault : resolveStyle(value,alertPrefs))
+  };
   const uuid = activeProfileUuid;
   const key = activeProfileKey;
   const stored = await profileManager.readPrefs(uuid,key);
@@ -305,7 +318,7 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   }
   await profileManager.writePrefs(uuid,{...stored,privateAlerts:prefs},key);
   if (uuid === activeProfileUuid) {
-    if (!prefs.enabled) resetAlerts();
+    if (!prefs.enabled && (alertPrefs.enabled || value.reset)) resetAlerts();
     alertPrefs = prefs;
     notifyAlertPrefs();
   }
@@ -315,7 +328,7 @@ handle('private-alert:test', e => {
   const ws = winStateFor(e.sender);
   if (!alertState(ws).writable) return false;
   return alerts.show({
-    test:true,
+    test:true, style:alertPrefs,
     focus() { if (!ws.win.isDestroyed()) ws.win.show(); },
     failed() { if (!ws.win.isDestroyed()) ws.win.webContents.send('private-alert:event',{failed:true}); }
   });
@@ -615,6 +628,7 @@ async function clearManagedStorage() {
  */
 async function activateProfile(profile, key) {
   const prefs = key ? await profileManager.readPrefs(profile.uuid, key) : {};
+  const styleIndex = (await profileManager.listProfiles(true)).findIndex(item => item.uuid === profile.uuid);
   const policy = policyFor(profile, prefs);
   const next = await preparePartitions(profile.uuid, policy.remember);
   if (activeProfileUuid && activeProfileUuid !== profile.uuid) {
@@ -634,7 +648,9 @@ async function activateProfile(profile, key) {
   activeProfileUuid = profile.uuid;
   pendingQuitWipes.delete(activeProfileUuid);
   activeProfileKey = key || null;
+  alertDefault = defaultStyle(styleIndex);
   alertPrefs = {
+    ...resolveStyle(prefs.privateAlerts,alertDefault),
     enabled:prefs.privateAlerts?.enabled === true,
     locked:prefs.privateAlerts?.enabled === true && prefs.privateAlerts.locked === true
   };
@@ -680,7 +696,7 @@ function flushNotificationQueue() {
     // Drop items queued for a different profile — profile A's notifications
     // must never display after switching to profile B.
     if (profileUuid !== activeProfileUuid) continue;
-    try { new Notification({ title, body }).show(); } catch {}
+    try { new Notification({ title, body, ...notificationStyle(alertPrefs) }).show(); } catch {}
   }
 }
 
@@ -696,7 +712,7 @@ function sendNotification(title, body) {
     return;
   }
   if (Notification.isSupported()) {
-    try { new Notification({ title, body }).show(); } catch {}
+    try { new Notification({ title, body, ...notificationStyle(alertPrefs) }).show(); } catch {}
   }
 }
 
@@ -1746,6 +1762,7 @@ async function switchActive({ uuid, pin }, verified) {
   };
   } finally {
     profileSwitchInProgress = false;
+    notifyAlertPrefs();
   }
 }
 
@@ -1829,7 +1846,7 @@ handle('profiles:unlock-hidden', async (e, { phrase }) => {
       color: result.profile.color
     }
   };
-  } finally { profileSwitchInProgress = false; }
+  } finally { profileSwitchInProgress = false; notifyAlertPrefs(); }
 });
 
 handle('profiles:delete', async (e, uuid) => {

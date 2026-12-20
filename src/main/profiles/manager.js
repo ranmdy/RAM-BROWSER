@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { generateKey, encryptJson, decryptJson } = require('./encryption');
 const { verifyPin, deriveProfileKey, setPin, setDecoyPin } = require('./pin');
 
+const { defaultStyle } = require('../privacy/alert-styles');
 const { seal, unseal, replaceFile } = require('./secure-store');
 
 function decodeKey(encoded) {
@@ -126,7 +127,9 @@ async function createProfile(opts = {}) {
   }
 
   // Write initial encrypted prefs
+  const index = await loadIndex();
   const prefs = defaultPrefs(name, color);
+  prefs.privateAlerts = { enabled:false, locked:false, ...defaultStyle(index.profiles.length) };
   await writePrefs(uuid, prefs, key);
 
 
@@ -143,7 +146,6 @@ async function createProfile(opts = {}) {
     keySafe
   };
 
-  const index = await loadIndex();
   index.profiles.push(descriptor);
   if (!index.activeUuid) {
     index.activeUuid = uuid;

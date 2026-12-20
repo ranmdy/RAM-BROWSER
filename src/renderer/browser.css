@@ -157,5 +157,77 @@ body.fullscreen .tab-bar {padding-left:10px}
 #sProxyUrl {width:100%}
 #s-vpn .s-row:has(#sProxyUrl) > div:last-child {flex-wrap:wrap}
 @media(max-width:760px) {#sProxyUrl {flex-basis:100%!important}}
-#lockedAlert { background:var(--accent-s); color:var(--accent); border-radius:var(--r-md); padding:10px 16px; font-size:14px; font-weight:600 }
 #alertFeedback:empty {display:none}
+
+/* A full illustration in the shell and a square attachment on macOS. */
+.alert-print {
+  --ink:#421b36; --paper:#ffdc94;
+  position:relative; isolation:isolate; display:flex; align-items:center;
+  text-align:left; color:#fffdf5; background:var(--ink); overflow:hidden;
+  border-radius:16px; height:126px; width:100%; pointer-events:none;
+}
+.alert-print[data-art=tide] {--ink:#0c3156;--paper:#80eee3}
+.alert-print[data-art=orbit] {--ink:#2c1949;--paper:#f1caff}
+.alert-print[data-art=grove] {--ink:#0d343b;--paper:#b6f6cb}
+.alert-print[data-art=bloom] {--ink:#4b1b3a;--paper:#ffb798}
+.alert-print[data-art=beacon] {--ink:#162345;--paper:#ffda8d}
+.alert-illustration {
+  position:absolute; right:0; height:100%; width:47%; object-fit:cover; object-position:50% 47%;
+  mask-image:linear-gradient(90deg,transparent,#000 38%); z-index:-1;
+}
+.alert-print::before {
+  content:""; position:absolute; inset:0; z-index:-2;
+  background:radial-gradient(ellipse at 48% 140%,color-mix(in srgb,var(--paper) 29%,transparent),transparent 70%);
+}
+.alert-copy {display:grid;gap:11px;padding:0 24px}
+.alert-brand {display:flex;align-items:center;gap:9px;color:var(--paper);font-size:13px;font-weight:600}
+.alert-copy strong {font-size:clamp(15px,1.72vw,21px);font-weight:550;letter-spacing:-.025em}
+#lockedAlert {width:min(396px,85vw);height:116px;margin-bottom:24px;box-shadow:var(--shadow)}
+#privateBanner {
+  position:fixed;top:7px;left:50%;transform:translateX(-50%);width:350px;height:75px;
+  z-index:105;box-shadow:0 4px 20px #0003,inset 0 0 0 1px #fff2;
+}
+#privateBanner .alert-copy,#lockedAlert .alert-copy {gap:6px;padding:0 17px}
+#privateBanner .alert-copy strong,#lockedAlert .alert-copy strong {font-size:15px}
+#privateBanner .alert-illustration,#lockedAlert .alert-illustration {width:42%}
+#privateBanner .alert-brand {font-size:12px;gap:6px}
+#privateBanner .alert-brand svg {width:21px}
+@media(prefers-reduced-motion:no-preference) {
+  #privateBanner:not([hidden]),#lockedAlert:not([hidden]) {animation:alertEnter .25s var(--ease)}
+  @keyframes alertEnter {from {opacity:0;translate:0 -6px}}
+}
+#alertOwner {overflow-wrap:anywhere}
+#s-notifications .settings-subheading {margin-bottom:20px}
+.alert-studio {padding:16px 18px}
+#artPicker {border:0;min-width:0;margin-top:17px}
+#artPicker legend,.alert-audio label {font-size:14px;font-weight:550}
+#artOptions {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;margin-top:12px}
+#artOptions label {
+  display:grid;position:relative;text-align:center;gap:7px;color:var(--text-2);font-size:12px;
+  cursor:pointer;min-width:0;
+}
+#artOptions img {width:100%;aspect-ratio:1;object-fit:cover;border-radius:9px}
+#artOptions input {position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#artOptions label:has(:checked) {color:var(--accent);font-weight:650}
+#artOptions input:checked + img {outline:2px solid var(--accent);outline-offset:3px}
+#artOptions input:focus-visible + img {box-shadow:0 0 0 3px var(--text)}
+#artOptions label:has(:checked)::after {
+  content:"✓";position:absolute;top:5px;right:5px;border-radius:50%;background:#fff;color:#142620;
+  font-size:12px;font-weight:750;width:17px;height:17px;line-height:17px;pointer-events:none;
+}
+#artPicker:disabled {opacity:.55}
+.alert-audio {display:flex;align-items:center;gap:12px;border-top:1px solid var(--glass-border);margin-top:15px;padding-top:14px}
+.alert-audio .s-select {min-height:34px;min-width:125px;font-size:13px}
+#testPrivateAlert {margin-left:auto;display:flex;align-items:center;justify-content:center;gap:7px;min-height:34px}
+#alertFeedback:not(:empty) {font-size:12px;color:var(--text-2);padding-top:12px}
+#s-notifications {container-type:inline-size}
+@container (max-width:480px) {
+  #artOptions {grid-template-columns:repeat(3,minmax(0,1fr))}
+  #artOptions img {aspect-ratio:1.55}
+  .alert-studio {padding:12px}
+  .alert-audio {gap:6px;flex-wrap:wrap}
+  .alert-audio .s-select {min-width:90px}
+  #testPrivateAlert {padding:7px 10px}
+  #alertPreview .alert-copy {width:63%;padding:0 12px}
+  #alertPreview .alert-copy strong {font-size:15px}
+}

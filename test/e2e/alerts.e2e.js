@@ -1,0 +1,169 @@
+'use strict';
+
+const { test, expect } = require('@playwright/test');
+const { _electron:electron } = require('playwright');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+let app, page, dir;
+async function launch() {
+  const exe = process.env.RAM_TEST_EXE;
+  app = await electron.launch({
+    ...(exe ? {executablePath:exe} : {}),
+    args:[...(exe ? [] : [path.resolve(__dirname,'../..')]), '--use-mock-keychain'],
+    env:{...process.env,NODE_ENV:'test',RAM_USER_DATA:dir,RAM_REQUIRE_VPN:'0',RAM_PROXY_URL:'',PHANTOM_PROXY_URL:''}
+  });
+  page = await app.firstWindow();
+  await page.waitForSelector('.tab.active,#pinOverlay.show');
+  // No real account, external navigation, system banners or sounds.
+  await app.evaluate(({Notification,dialog})=>{
+    globalThis.delivered = [];
+    Notification.prototype.show = function() { globalThis.delivered.push(this); };
+    Notification.removeGroup = ()=>{};
+    Notification.prototype.close = function(){this.emit('close');};
+    dialog.showMessageBox = async()=>({response:1});
+  });
+}
+async function fixture(partition='ram-default') {
+  await app.evaluate(({session},name)=>{
+    session.fromPartition(name).protocol.handle('https', () => new Response(
+      '<!doctype html><title>Local inbox</title><body>Test</body>',{headers:{'content-type':'text/html'}}));
+  },partition);
+}
+async function visit(url='https://discord.com/channels/@me') {
+  await page.fill('#urlInput',url);
+  await page.press('#urlInput','Enter');
+  await expect(page.locator('.tab.active')).toContainText('Local inbox');
+  return app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].contentView.children.find(v=>v.webContents).webContents.id);
+}
+async function signal(id) {
+  return app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(`
+    (() => {
+      if(Notification.permission==='granted') new Notification('Private sender',{body:'Sensitive content',icon:'https://example.invalid/photo'});
+      else window.dispatchEvent(new Event('ram-private-alert'));
+      return Notification.permission;
+    })()`),id);
+}
+const delivered = () => app.evaluate(()=>globalThis.delivered.map(n=>({title:n.title,body:n.body,silent:n.silent,sound:n.sound})));
+test.beforeEach(async()=>{
+  dir=fs.mkdtempSync(path.join(os.tmpdir(),'ram-alerts-'));
+  await launch();
+});
+test.afterEach(async()=>{
+  await app?.close();
+  fs.rmSync(dir,{recursive:true,force:true});
+});
+
+test('Discord alert is generic and audible while locked, and Panic removes it',async()=>{
+  await fixture();
+  await page.click('#btnSettings');
+  await page.click('[data-section=notifications]');
+  await expect(page.locator('#discordAlerts')).not.toBeChecked();
+  await expect(page.locator('#discordLocked')).toBeDisabled();
+  await page.click('#discordAlerts + span');
+  await expect(page.locator('#discordLocked')).toBeEnabled();
+  await page.click('#discordLocked + span');
+  await expect(page.locator('#discordLocked')).toBeEnabled();
+  await page.click('#testPrivateAlert');
+  await expect.poll(delivered).toHaveLength(1);
+  await page.click('#settingsBack');
+  const id = await visit();
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    if (!(await phantom.pin.set(uuid,'3856')).ok) throw Error('Could not set PIN');
+    phantom.security.lock();
+  });
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  expect(await signal(id)).toBe('granted');
+  await expect(page.locator('#lockedAlert')).toBeVisible();
+  await expect.poll(delivered).toHaveLength(2);
+  const [,notice] = await delivered();
+  expect(notice.title).toBe('RAM Browser');
+  expect(notice.body).toBe('You have a new notification.');
+  expect(notice.silent).toBe(false);
+  if (process.platform==='darwin') expect(notice.sound).toBe('Hero');
+  await app.evaluate(({BrowserWindow})=>{
+    globalThis.delivered[1].emit('click');
+    BrowserWindow.getAllWindows()[0].webContents.send('download:done',{state:'completed',filename:'sensitive.pdf'});
+  });
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  await expect(page.locator('#browserToast')).not.toContainText('sensitive.pdf');
+  expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].contentView.children.length)).toBe(0);
+  await page.evaluate(()=>phantom.privacy.panic());
+  await expect(page.locator('#lockedAlert')).toBeHidden();
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+});
+
+test('private alerts deny other origins and honor revocation and profile isolation',async()=>{
+  await fixture();
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:false}));
+  const fake = await visit('https://discord.com.example.org/');
+  expect(await signal(fake)).not.toBe('granted');
+  await page.click('#tabBarNewBtn');
+  const id=await visit();
+  expect(await signal(id)).toBe('granted');
+  await expect.poll(delivered).toHaveLength(1);
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:false,locked:false}));
+  await signal(id);
+  await page.evaluate(async()=>{
+    await phantom.privateAlerts.set({enabled:true,locked:false});
+    const other=await phantom.profiles.create({name:'Other'});
+    await phantom.profiles.switch(other.uuid);
+  });
+  expect((await page.evaluate(()=>phantom.privateAlerts.get())).enabled).toBe(false);
+  expect(await delivered()).toHaveLength(1);
+});
+
+test('persistent profile can receive Discord alerts behind a PIN and keeps the VPN until a wipe',async()=>{
+  test.skip(!process.env.RAM_TEST_ENGINE,'Requires the optional CyberGhost engine');
+  const uuid = await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    if (!(await phantom.storage.remember(true)).ok) throw Error('Could not enable saved mode');
+    await phantom.privateAlerts.set({enabled:true,locked:true});
+    if (!(await phantom.pin.set(uuid,'4502')).ok) throw Error('PIN setup failed');
+    return uuid;
+  });
+  await app.close();
+  app = null;
+  await launch();
+  await fixture('persist:ram-'+uuid+'-default');
+  await page.keyboard.type('4502');
+  await expect(page.locator('#pinOverlay')).toBeHidden();
+  expect(await page.evaluate(()=>phantom.privateAlerts.get())).toMatchObject({enabled:true,locked:true});
+  const id = await visit();
+  expect((await page.evaluate(()=>phantom.engine.connect('Germany'))).phase).toBe('connected');
+  await page.evaluate(()=>phantom.security.lock());
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  expect((await page.evaluate(()=>phantom.engine.status())).phase).toBe('connected');
+  expect(await signal(id)).toBe('granted');
+  await expect.poll(delivered).toHaveLength(1);
+  await expect(page.locator('#lockedAlert')).toBeVisible();
+  await page.evaluate(()=>phantom.wipe.triggerNow());
+  await expect(page.locator('#lockedAlert')).toBeHidden();
+  expect((await page.evaluate(()=>phantom.engine.status())).phase).toBe('blocked');
+});
+
+test('locked alerts are off until selected, and enabling them does not authorize Finance',async()=>{
+  await fixture();
+  await fixture('ram-finance');
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.set(uuid,'4502');
+    await phantom.privateAlerts.set({enabled:true,locked:false});
+  });
+  await page.click('[data-space=finance]');
+  const finance = await visit();
+  expect(await signal(finance)).not.toBe('granted');
+  await page.click('#tabBarNewBtn');
+  await page.click('[data-space=default]');
+  const id = await visit();
+  await page.evaluate(()=>phantom.security.lock());
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  await signal(id);
+  await page.keyboard.type('4502');
+  await expect(page.locator('#pinOverlay')).toBeHidden();
+  expect(await delivered()).toHaveLength(0);
+  await signal(id);
+  await expect.poll(delivered).toHaveLength(1);
+});

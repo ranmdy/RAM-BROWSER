@@ -1,6 +1,45 @@
 'use strict';
 // Best-effort page API mitigations. No profile, keys or IPC bridge in page code.
-const { webFrame } = require('electron');
+const { webFrame, ipcRenderer, contextBridge } = require('electron');
+
+// Discord's page-level notification calls become content-free signals.
+// The site's underlying OS notification permission stays denied, including
+// in workers. No page receives the Electron bridge or a privileged API.
+if (process.isMainFrame && location.origin === 'https://discord.com' &&
+    ipcRenderer.sendSync('private-alert:allowed') === true) {
+  window.addEventListener('ram-private-alert', () => ipcRenderer.send('private-alert:signal'));
+  contextBridge.executeInMainWorld({
+    func: () => {
+      const signal = () => window.dispatchEvent(new Event('ram-private-alert'));
+      class PrivateNotification extends EventTarget {
+        static get permission() { return 'granted'; }
+        static async requestPermission(callback) {
+          if (typeof callback === 'function') callback('granted');
+          return 'granted';
+        }
+        constructor() {
+          super();
+          signal();
+          queueMicrotask(() => {
+            const e = new Event('show');
+            this.dispatchEvent(e);
+            this.onshow?.(e);
+          });
+        }
+        close() {
+          const e = new Event('close');
+          this.dispatchEvent(e);
+          this.onclose?.(e);
+        }
+      }
+      Object.defineProperty(window, 'Notification', { configurable:true, value:PrivateNotification });
+      if (window.ServiceWorkerRegistration) {
+        ServiceWorkerRegistration.prototype.showNotification = async () => { signal(); };
+      }
+    }
+  });
+}
+
 const MAIN_WORLD_PATCHES = `(() => {
   'use strict';
   // ── Fingerprint hardening ─────────────────────────────────────────────────

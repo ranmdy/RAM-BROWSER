@@ -262,6 +262,9 @@ function updatePinDots() {
 // the main process on the first successful unlock.
 let pinExpectedLength = 6;
 function preparePinOverlay(len) {
+  $('#browserToast').classList.remove('show');
+  $('#browserToast').textContent = '';
+  $('#lockedAlert').hidden = true;
   pinExpectedLength = (len >= 4 && len <= 6) ? len : 6;
   const dots = $('.pin-dots');
   if (dots && dots.children.length !== pinExpectedLength) {
@@ -312,6 +315,7 @@ async function submitPin() {
       const { result: r, error } = await window.phantom.security.unlock(currentProfile?.uuid, pin);
       if (r === 'valid' || r === 'decoy') {
         lockScreenMode = false;
+        $('#lockedAlert').hidden = true;
         $('#pinOverlay').classList.remove('show');
         hideFocusBlur();
         if (awaitingStartup && r === 'valid') await startBrowsing();
@@ -845,6 +849,8 @@ $('#screenshotPanelBtn').addEventListener('click', () => { closeAllPopovers(); t
 // resetPanicUI: local UI reset only. Runs in EVERY window when main broadcasts
 // 'privacy:panic-triggered' after the wipe, so panic from any window clears all.
 function resetPanicUI() {
+  $('#lockedAlert').hidden = true;
+  $('#alertFeedback').textContent = '';
   resetToDashboard();
   $('#settingsView').classList.remove('open');
   $('#urlInput').value = '';
@@ -989,9 +995,11 @@ window.phantom?.tabViews?.onFindResult?.((data) => {
 
 // ── Downloads toast ───────────────────────────────────────────────────────────
 window.phantom?.downloads?.onStart?.((data) => {
+  if (lockScreenMode || $('#pinOverlay').classList.contains('show')) return;
   showToast(`Downloading: ${data.filename}`);
 });
 window.phantom?.downloads?.onDone?.((data) => {
+  if (lockScreenMode || $('#pinOverlay').classList.contains('show')) return;
   if (data.state === 'completed') showToast(`Downloaded: ${data.filename}`);
   else if (data.state === 'cancelled') showToast(`Download cancelled: ${data.filename}`);
   else showToast(`Download failed: ${data.filename}`);
@@ -1295,6 +1303,7 @@ function openSettings() {
     }
   }
   $('#settingsView').classList.add('open');
+  if (hasBridge) refreshAlerts();
   applySettingsToUI();
 }
 function closeSettings() {
@@ -1595,6 +1604,7 @@ async function initSettings() {
     await phantom.pin.setLimit(5);
     await phantom.engine.reconnect(false);
     await phantom.updates.set(false);
+    if ((await phantom.privateAlerts.get()).writable) await phantom.privateAlerts.set({enabled:false,locked:false});
     localStorage.removeItem(SETTINGS_KEY);
     applySettingsToUI();
     showToast('All settings reset to defaults.');

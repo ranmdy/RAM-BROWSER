@@ -235,6 +235,10 @@
           <span class="settings-nav-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 010 20M12 2a15.3 15.3 0 000 20"/></svg></span>
           Network
         </div>
+        <div class="settings-nav-item" data-section="notifications">
+          <span class="settings-nav-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 10a7 7 0 0 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7M10 21h4"/></svg></span>
+          Notifications
+        </div>
         <div class="settings-nav-item" data-section="vault">
           <span class="settings-nav-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 10l-4 4-2-2"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg></span>
           Vault
@@ -577,6 +581,33 @@
 
       </div>
 
+      <div class="settings-section" id="s-notifications">
+        <div class="settings-heading">Notifications</div>
+        <div class="settings-subheading">Private alerts for this profile. Names, message text and server details stay out of the alert.</div>
+        <div class="s-group">
+          <div class="s-group-title">Discord Web</div>
+          <div class="s-row">
+            <div class="s-row-label"><strong>Play a sound and show an alert</strong>
+              <span>Keep discord.com open in a regular tab outside Finance. Reload the tab after enabling this and turn on desktop notifications in Discord.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordAlerts" disabled><span class="s-toggle-track"></span></label>
+          </div>
+          <div class="s-row">
+            <div class="s-row-label"><strong>Allow alerts while RAM is locked</strong>
+              <span>Discord can stay online behind the PIN screen. If CyberGhost is already connected, an open Discord tab keeps it active for all RAM tabs during the lock. Panic still clears the session.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordLocked" disabled><span class="s-toggle-track"></span></label>
+          </div>
+        </div>
+        <div class="s-group">
+          <div class="s-group-title">Alert preview</div>
+          <div class="s-row">
+            <div class="s-row-label"><strong>RAM Browser</strong><span>You have a new notification.</span></div>
+            <button class="s-btn primary" id="testPrivateAlert" disabled>Test alert</button>
+          </div>
+          <p class="engine-note" role="status" id="alertFeedback"></p>
+        </div>
+        <p class="settings-subheading">On Mac, allow notifications and sounds for RAM Browser in System Settings. Focus, volume and lock screen settings affect delivery. Discord chooses which events send alerts.</p>
+      </div>
+
       <!-- ── Vault ─────────────────────────────────────── -->
       <div class="settings-section" id="s-vault">
         <div class="settings-heading">Camera &amp; Mic Vault</div>
@@ -746,6 +777,7 @@
     </div>
     <h2>Ram Browser is locked</h2>
     <p>Enter your PIN to continue.</p>
+    <p id="lockedAlert" role="status" hidden>You have a new notification.</p>
     <div class="pin-dots">
       <span class="pdot"></span><span class="pdot"></span><span class="pdot"></span>
       <span class="pdot"></span><span class="pdot"></span><span class="pdot"></span>

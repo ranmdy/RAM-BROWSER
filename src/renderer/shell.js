@@ -14,6 +14,51 @@ function overlayOpen() {
   return overlays.some(id => document.getElementById(id)?.getClientRects().length);
 }
 
+function renderAlertSettings(state) {
+  $('#discordAlerts').checked = state.enabled;
+  $('#discordLocked').checked = state.locked;
+  $('#discordAlerts').disabled = $('#testPrivateAlert').disabled = !state.writable;
+  $('#discordLocked').disabled = !state.writable || !state.enabled;
+}
+
+async function refreshAlerts() {
+  renderAlertSettings(await phantom.privateAlerts.get());
+}
+
+function initAlerts() {
+  const feedback = $('#alertFeedback');
+  const failed = 'Could not show a desktop alert. Check notification permissions for RAM Browser.';
+  const change = async () => {
+    const enabled = $('#discordAlerts').checked;
+    const locked = enabled && $('#discordLocked').checked;
+    $('#discordAlerts').disabled = $('#discordLocked').disabled = true;
+    try {
+      const state = await phantom.privateAlerts.set({enabled,locked});
+      renderAlertSettings(state);
+      feedback.textContent = state.enabled ? 'Saved. Reload any Discord tabs that were open before you enabled alerts.' : 'Discord alerts are off.';
+    } catch { await refreshAlerts(); feedback.textContent = 'Could not save alerts. Unlock a regular profile first.'; }
+  };
+  $('#discordAlerts').onchange = change;
+  $('#discordLocked').onchange = change;
+  $('#testPrivateAlert').onclick = async () => {
+    feedback.textContent = 'Test requested. Check your Mac for a banner and the Hero chime.';
+    if (!await phantom.privateAlerts.test()) feedback.textContent = failed;
+  };
+  phantom.privateAlerts.onChange(renderAlertSettings);
+  phantom.privateAlerts.onEvent(event => {
+    if (event.clear) { $('#lockedAlert').hidden = true; return; }
+    if (lockScreenMode) { $('#lockedAlert').hidden = false; return; }
+    if (event.failed) { feedback.textContent = failed; showToast(failed); }
+    else showToast('You have a new notification.');
+  });
+  phantom.privateAlerts.onClick(id => {
+    if (lockScreenMode || !tabs.has(id) || $('#pinOverlay').classList.contains('show')) return;
+    closeSettings();
+    closeAllPopovers();
+    activateTab(id);
+  });
+}
+
 function initShell() {
   drawRange();
   const sync = new MutationObserver(() => {
@@ -70,6 +115,7 @@ function initShell() {
     finally { button.disabled = false; }
   };
   if (!hasBridge) return;
+  initAlerts();
   function renderUpdates(state) {
     $('.s-version').textContent = 'RAM Browser · ' + state.version;
     $('#autoUpdates').disabled = !state.available;

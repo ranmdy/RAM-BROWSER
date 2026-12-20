@@ -205,6 +205,109 @@ let profileSwitchInProgress = false; // guard against concurrent profile switche
 // Notification queue — stores {title, body} entries while screen is locked
 const notificationQueue = [];
 
+// Only an opted-in main document can signal an alert. Native site and
+// worker permissions remain denied, so previews cannot bypass redaction.
+const { createPrivateAlerts, isDiscord } = require('./privacy/private-alerts');
+const alerts = createPrivateAlerts({ Notification });
+const alertTabs = new Map();
+let alertPrefs = {enabled:false, locked:false};
+let retainedRoute = false;
+
+function alertsAvailable() {
+  return !!activeProfileKey && !activeProfileIsDecoy && !profileSwitchInProgress &&
+    !panicPromise && !resetting && !quitting;
+}
+function alertState(ws) {
+  const writable = !!ws && !ws.profile && !isScreenLocked && alertsAvailable();
+  return { writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked };
+}
+function notifyAlertPrefs() {
+  for (const ws of windows.values()) {
+    if (!ws.win.isDestroyed()) ws.win.webContents.send('private-alert:changed', alertState(ws));
+  }
+}
+function eligibleDiscordTab(wc) {
+  if (!alertPrefs.enabled || !wc || wc.isDestroyed() || !alertsAvailable()) return;
+  const ws = winStateForTabContents(wc);
+  if (!ws || ws.profile || ws.win.isDestroyed() || !isDiscord(wc.getURL())) return;
+  const entry = [...ws.tabViews].find(([,view]) => view.webContents === wc);
+  if (!entry || entry[1].__ramPartition === PARTITIONS.get('finance')) return;
+  return {ws, tabId:entry[0]};
+}
+function forgetAlertTab(wc) {
+  if (!alertTabs.delete(wc)) return;
+  if (retainedRoute && !alertTabs.size) {
+    retainedRoute = false;
+    if (isScreenLocked) ghost.stop().catch(()=>{});
+  }
+}
+function resetAlerts() {
+  alerts.clear();
+  alertTabs.clear();
+  retainedRoute = false;
+  sendGlobalProfileWindows('private-alert:event',{clear:true});
+}
+function discordSignal(e) {
+  if (!e.senderFrame || e.senderFrame !== e.sender.mainFrame || !isDiscord(e.senderFrame.url)) return;
+  return eligibleDiscordTab(e.sender);
+}
+ipcMain.on('private-alert:allowed', e => {
+  // The preload needs the permission synchronously before the site initializes.
+  const tab = !isScreenLocked && discordSignal(e);
+  if (tab) alertTabs.set(e.sender, e.senderFrame);
+  e.returnValue = !!tab;
+});
+ipcMain.on('private-alert:signal', e => {
+  const tab = discordSignal(e);
+  if (!tab || alertTabs.get(e.sender) !== e.senderFrame || (isScreenLocked && !alertPrefs.locked)) return;
+  const {ws,tabId} = tab;
+  const wc = e.sender;
+  const frame = e.senderFrame;
+  const valid = () => alertTabs.get(wc) === frame && !!eligibleDiscordTab(wc);
+  ws.win.webContents.send('private-alert:event',{});
+  alerts.show({
+    focus() {
+      if (!valid()) return;
+      if (ws.win.isMinimized()) ws.win.restore();
+      ws.win.show();
+      ws.win.focus();
+      if (!isScreenLocked) ws.win.webContents.send('private-alert:open',tabId);
+    },
+    failed() {
+      if (valid() && !isScreenLocked) ws.win.webContents.send('private-alert:event',{failed:true});
+    }
+  });
+});
+handle('private-alert:get', e => alertState(winStateFor(e.sender)));
+handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
+  const ws = winStateFor(e.sender);
+  if (!ws || !alertState(ws).writable || typeof value?.enabled !== 'boolean' ||
+      typeof value.locked !== 'boolean') throw Error('Unlock a regular profile first.');
+  const prefs = { enabled:value.enabled, locked:value.enabled && value.locked };
+  const uuid = activeProfileUuid;
+  const key = activeProfileKey;
+  const stored = await profileManager.readPrefs(uuid,key);
+  if (!Object.keys(stored).length || uuid !== activeProfileUuid || !alertState(ws).writable) {
+    throw Error('Unable to save alert settings.');
+  }
+  await profileManager.writePrefs(uuid,{...stored,privateAlerts:prefs},key);
+  if (uuid === activeProfileUuid) {
+    if (!prefs.enabled) resetAlerts();
+    alertPrefs = prefs;
+    notifyAlertPrefs();
+  }
+  return alertState(ws);
+}));
+handle('private-alert:test', e => {
+  const ws = winStateFor(e.sender);
+  if (!alertState(ws).writable) return false;
+  return alerts.show({
+    test:true,
+    focus() { if (!ws.win.isDestroyed()) ws.win.show(); },
+    failed() { if (!ws.win.isDestroyed()) ws.win.webContents.send('private-alert:event',{failed:true}); }
+  });
+});
+
 // Per-origin vault grant tracking — maps origin → Set<tabId>
 // When a tab closes, its origin is removed. If no tabs remain for that origin,
 // the grant is effectively revoked for subsequent permission requests.
@@ -400,7 +503,9 @@ async function configureSession(targetSession, partition = '') {
   targetSession.webRequest.onBeforeRequest((details, callback) => {
     try {
       // A dormant profile's workers must not keep fetching in the background.
-      if (partition.startsWith('persist:') && (isScreenLocked || profileSwitchInProgress ||
+      const lockedDiscord = isScreenLocked && alertPrefs.locked && alertTabs.has(details.webContents) &&
+        eligibleDiscordTab(details.webContents) && /^(https|wss):\/\/([a-z0-9-]+\.)*discord\.(com|gg)\//i.test(details.url);
+      if (partition.startsWith('persist:') && ((isScreenLocked && !lockedDiscord) || profileSwitchInProgress ||
           panicPromise || quitting || PARTITIONS.get(containerName) !== partition)) return callback({cancel:true});
       privacyReport.requests++;
 
@@ -480,6 +585,7 @@ async function clearActiveSnapshot() {
 }
 
 async function clearManagedStorage() {
+  resetAlerts();
   sessionEpoch++;
   for (const ws of windows.values()) {
     for (const id of ws.tabViews.keys()) destroyTabView(ws,id);
@@ -500,6 +606,7 @@ async function activateProfile(profile, key) {
   const next = await preparePartitions(profile.uuid, policy.remember);
   if (activeProfileUuid && activeProfileUuid !== profile.uuid) {
     wipeEngine.cancel(activeProfileUuid);
+    resetAlerts();
     sessionEpoch++;
     notificationQueue.length = 0;
     await tabSnapshotManager?.flush();
@@ -514,6 +621,10 @@ async function activateProfile(profile, key) {
   activeProfileUuid = profile.uuid;
   pendingQuitWipes.delete(activeProfileUuid);
   activeProfileKey = key || null;
+  alertPrefs = {
+    enabled:prefs.privateAlerts?.enabled === true,
+    locked:prefs.privateAlerts?.enabled === true && prefs.privateAlerts.locked === true
+  };
   activeProfileName = profile.name || 'Anonymous';
   activeProfileColor = profile.color || '';
   activeProfileHasPin = Boolean(profile.hasPin);
@@ -739,6 +850,7 @@ async function createBrowserWindow(profile = null) {
   // grants, and (for profile windows) clear the namespaced session storage.
   win.on('closed', () => {
     for (const [tabId, view] of winState.tabViews) {
+      forgetAlertTab(view.webContents);
       try { view.webContents.removeAllListeners(); } catch {}
       try { view.webContents.close(); } catch {}
       revokeVaultGrant(`${win.id}:${tabId}`);
@@ -808,6 +920,12 @@ function getOrCreateTabView(ws, tabId, partition) {
     }
   });
 
+  const wc = view.webContents;
+  wc.on('did-start-navigation', ({isSameDocument, isMainFrame}) => {
+    if (isMainFrame && !isSameDocument) forgetAlertTab(wc);
+  });
+  wc.on('render-process-gone', () => forgetAlertTab(wc));
+  wc.once('destroyed', () => forgetAlertTab(wc));
   view.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   view.webContents.on('will-navigate', (e, url) => {
     if (!/^https?:\/\//i.test(url)) e.preventDefault();
@@ -938,6 +1056,7 @@ function destroyTabView(ws, tabId) {
       ws.win.contentView.removeChildView(view);
     }
   } catch {}
+  forgetAlertTab(view.webContents);
   view.webContents.removeAllListeners();
   try { view.webContents.close(); } catch {}
   ws.tabViews.delete(tabId);
@@ -1229,6 +1348,7 @@ app.on('before-quit', async e => {
   e.preventDefault();
   if (quitting) return;
   quitting = true;
+  resetAlerts();
   const wipe = rememberSignIns ? savedWipeOnQuit : wipeOnQuit;
   try {
     if (activeProfileUuid) wipeEngine.cancel(activeProfileUuid);
@@ -1445,6 +1565,8 @@ handle('wipe:container', async (e, { container }) => {
       }
       if (state.partitions.get(container) === partition) state.win.webContents.send('session:container-cleared',container);
     }
+    alerts.clear();
+    sendGlobalProfileWindows('private-alert:event',{clear:true});
     await clearPartition(partition);
     // destroyTabView revoked the selected container's grants.
     return { ok: true, container };
@@ -1496,6 +1618,7 @@ handle('storage:remember', async (e, enabled) => {
     if (epoch !== sessionEpoch || isScreenLocked || panicPromise || resetting || quitting) return {ok:false};
     wipeEngine.cancel(uuid);
     sessionEpoch++;
+    resetAlerts();
     setVaultMode('locked');
     for (const state of windows.values()) {
       if (!state.profile) for (const id of state.tabViews.keys()) destroyTabView(state,id);
@@ -1843,7 +1966,9 @@ function lockGlobal(reason) {
   lockEpoch++;
   sessionEpoch++;
   setVaultMode('locked');
-  ghost.stop().catch(()=>{});
+  retainedRoute = alertPrefs.locked && ghost.phase === 'connected' &&
+    [...alertTabs.keys()].some(wc => eligibleDiscordTab(wc));
+  if (!retainedRoute) ghost.stop().catch(()=>{});
   for (const ws of windows.values()) {
     if (ws.profile || ws.win.isDestroyed()) continue;
     for (const view of ws.tabViews.values()) {
@@ -1870,7 +1995,9 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   if (checked.result === 'valid' && !proxyUrl && !routingError) await ghost.resume();
   if (lockEpoch !== epoch || quitting || panicPromise) return { result:'busy', error:'Unlock interrupted. Please try again.' };
   isScreenLocked = false;
+  retainedRoute = false;
   notifyStoragePolicy();
+  notifyAlertPrefs();
   flushNotificationQueue();
   return checked;
 });

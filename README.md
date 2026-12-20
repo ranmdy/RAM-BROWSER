@@ -53,11 +53,21 @@ A profile PIN gates tab restoration and browser access. The browser’s website 
 
 This uses the real [CyberGhost extension](https://chromewebstore.google.com/detail/ffbkglfijbcbgblgflchnbphjdllaogb) in a sandboxed [headless Chrome](https://developer.chrome.com/docs/chromium/headless) process. RAM controls the extension’s popup via a private pipe because [Electron’s extension APIs](https://www.electronjs.org/docs/latest/api/extensions) lack Chrome’s proxy controls. Chromium resolves the extension’s [proxy setting](https://developer.chrome.com/docs/extensions/reference/api/proxy) in an isolated session. RAM accepts one HTTPS proxy in the pinned provider pool, verifies that its managed sessions select that route, and applies it to existing and new RAM containers. RAM keeps its own pages, cookies, filters and storage modes. No separate browser window opens.
 
-The toolbar indicates a configured route. It cannot establish anonymity or continuous reachability. This covers regular RAM browsing traffic. It does not change system VPN settings or guarantee coverage for all protocols, local addresses, WebRTC or DNS. There is no silent fallback to a direct browser route when the helper fails. If the extension stops, a route fails to apply, or a PIN lock, profile change or full wipe stops an active connection, RAM blocks remote requests until you retry or explicitly reset the route. A saved startup route applies only at launch. A lock or wipe during use still requires a manual retry.
+The toolbar indicates a configured route. It cannot establish anonymity or continuous reachability. This covers regular RAM browsing traffic. It does not change system VPN settings or guarantee coverage for all protocols, local addresses, WebRTC or DNS. There is no silent fallback to a direct browser route when the helper fails. If the extension stops, a route fails to apply, or a PIN lock, profile change or full wipe stops an active connection, RAM blocks remote requests until you retry or explicitly reset the route. A saved startup route applies only at launch. If a lock or wipe stops CyberGhost, reconnect manually. The optional Discord setting below can keep an existing connection active during a PIN lock.
 
 The engine and extension stay installed under `~/Library/Application Support/RAM Browser Engines`. RAM uses a temporary helper profile per connection and removes it at shutdown. Startup checks marked helper folders for abandoned sessions. A live owner, a live Chromium lock or an unrecognized directory prevents automatic deletion. Failed cleanup can leave files behind. Your normal browser profiles are never used by the helper.
 
 The setup script pins Chrome for Testing 159.0.8154.112 and CyberGhost 10.0.0. The unpacked store build retains the original extension ID via the public key in its manifest. These local components do not auto-update. Review new vendor releases, hashes and compatibility before upgrading. An unexpected store build stops setup. Third-party binaries are excluded from Git and the app bundle.
+
+## Private Discord alerts
+
+1. In **Settings → Notifications** enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.
+2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. Check Focus and alert volume if the banner or Hero chime is missing.
+3. Open or reload [Discord](https://discord.com/app) in a regular tab outside Finance, enable desktop notifications in [Discord settings](https://support.discord.com/hc/en-us/articles/215253258-Notifications-Settings-101) and keep the tab open.
+
+RAM shows “You have a new notification.” even when unlocked. The page sends a signal without the sender, message, icon or server. Clicking a locked alert brings up RAM’s PIN screen. With locked alerts enabled, an eligible Discord tab can keep the shared CyberGhost connection running for all RAM tabs during a lock. Panic and full wipes close the tabs and stop that connection.
+
+Only notifications requested by the open Discord page qualify. Discord may omit events, including muted conversations or friend updates. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. RAM limits desktop alerts to ten per five seconds.
 
 ## Import your own cookies
 

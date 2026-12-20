@@ -157,3 +157,5 @@ body.fullscreen .tab-bar {padding-left:10px}
 #sProxyUrl {width:100%}
 #s-vpn .s-row:has(#sProxyUrl) > div:last-child {flex-wrap:wrap}
 @media(max-width:760px) {#sProxyUrl {flex-basis:100%!important}}
+#lockedAlert { background:var(--accent-s); color:var(--accent); border-radius:var(--r-md); padding:10px 16px; font-size:14px; font-weight:600 }
+#alertFeedback:empty {display:none}

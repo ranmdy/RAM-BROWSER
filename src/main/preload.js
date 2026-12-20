@@ -4,6 +4,14 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('phantom', {
 
+  privateAlerts: {
+    get: () => ipcRenderer.invoke('private-alert:get'),
+    set: value => ipcRenderer.invoke('private-alert:set', value),
+    test: () => ipcRenderer.invoke('private-alert:test'),
+    onChange: cb => ipcRenderer.on('private-alert:changed', (_e, state) => cb(state)),
+    onEvent: cb => ipcRenderer.on('private-alert:event', (_e, state) => cb(state)),
+    onClick: cb => ipcRenderer.on('private-alert:open', (_e, tabId) => cb(tabId))
+  },
   updates: {
     status: () => ipcRenderer.invoke('updates:status'),
     set: enabled => ipcRenderer.invoke('updates:set', enabled),

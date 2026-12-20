@@ -67,7 +67,7 @@ The setup script pins Chrome for Testing 159.0.8154.112 and CyberGhost 10.0.0. T
 
 RAM shows “You have a new notification.” even when unlocked. The page sends a signal without the sender, message, icon or server. Clicking a locked alert brings up RAM’s PIN screen. With locked alerts enabled, an eligible Discord tab can keep the shared CyberGhost connection running for all RAM tabs during a lock. Panic and full wipes close the tabs and stop that connection.
 
-Only notifications requested by the open Discord page qualify. Discord may omit events, including muted conversations or friend updates. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. RAM limits desktop alerts to ten per five seconds.
+An open Discord page can request a notification. RAM also compares the unread number at the start of the Discord tab title on channel pages. It chimes for increases, which can include mentions. It ignores the initial total and decreases. RAM pairs the two signals within two seconds to reduce duplicate alerts. It does not inspect chat messages. Events that produce neither signal can be missed, including muted conversations or friend updates. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. RAM limits desktop alerts to ten per five seconds.
 
 ## Import your own cookies
 

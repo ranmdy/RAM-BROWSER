@@ -207,7 +207,7 @@ const notificationQueue = [];
 
 // Only an opted-in main document can signal an alert. Native site and
 // worker permissions remain denied, so previews cannot bypass redaction.
-const { createPrivateAlerts, isDiscord } = require('./privacy/private-alerts');
+const { createPrivateAlerts, createDiscordTracker, isDiscord } = require('./privacy/private-alerts');
 const alerts = createPrivateAlerts({ Notification });
 const alertTabs = new Map();
 let alertPrefs = {enabled:false, locked:false};
@@ -254,16 +254,29 @@ function discordSignal(e) {
 ipcMain.on('private-alert:allowed', e => {
   // The preload needs the permission synchronously before the site initializes.
   const tab = !isScreenLocked && discordSignal(e);
-  if (tab) alertTabs.set(e.sender, e.senderFrame);
+  if (tab) alertTabs.set(e.sender, {frame:e.senderFrame, tracker:createDiscordTracker()});
   e.returnValue = !!tab;
 });
 ipcMain.on('private-alert:signal', e => {
   const tab = discordSignal(e);
-  if (!tab || alertTabs.get(e.sender) !== e.senderFrame || (isScreenLocked && !alertPrefs.locked)) return;
+  const registration = alertTabs.get(e.sender);
+  if (!tab || registration?.frame !== e.senderFrame || (isScreenLocked && !alertPrefs.locked)) return;
+  if (registration.tracker.pageAlert()) showDiscordAlert(tab, e.sender, registration);
+});
+function discordTitleChanged(wc, title) {
+  const registration = alertTabs.get(wc);
+  if (!registration || registration.frame !== wc.mainFrame) return;
+  const tab = eligibleDiscordTab(wc);
+  if (!tab || !wc.getURL().startsWith('https://discord.com/channels/') ||
+      (isScreenLocked && !alertPrefs.locked)) {
+    registration.tracker.baseline('');
+    return;
+  }
+  if (registration.tracker.titleChanged(title)) showDiscordAlert(tab, wc, registration);
+}
+function showDiscordAlert(tab, wc, registration) {
   const {ws,tabId} = tab;
-  const wc = e.sender;
-  const frame = e.senderFrame;
-  const valid = () => alertTabs.get(wc) === frame && !!eligibleDiscordTab(wc);
+  const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
   ws.win.webContents.send('private-alert:event',{});
   alerts.show({
     focus() {
@@ -277,7 +290,7 @@ ipcMain.on('private-alert:signal', e => {
       if (valid() && !isScreenLocked) ws.win.webContents.send('private-alert:event',{failed:true});
     }
   });
-});
+}
 handle('private-alert:get', e => alertState(winStateFor(e.sender)));
 handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   const ws = winStateFor(e.sender);
@@ -936,6 +949,7 @@ function getOrCreateTabView(ws, tabId, partition) {
 
   // Forward navigation events to the owning window's UI renderer
   view.webContents.on('page-title-updated', (_e, title) => {
+    discordTitleChanged(wc, title);
     sendWin('tabview:title-updated', { tabId, title });
   });
 
@@ -1966,6 +1980,9 @@ function lockGlobal(reason) {
   lockEpoch++;
   sessionEpoch++;
   setVaultMode('locked');
+  for (const [wc, registration] of alertTabs) {
+    if (eligibleDiscordTab(wc)) registration.tracker.baseline(wc.getTitle());
+  }
   retainedRoute = alertPrefs.locked && ghost.phase === 'connected' &&
     [...alertTabs.keys()].some(wc => eligibleDiscordTab(wc));
   if (!retainedRoute) ghost.stop().catch(()=>{});

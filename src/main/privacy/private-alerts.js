@@ -1,11 +1,49 @@
 'use strict';
 
-// Site text and metadata stay in the page. RAM receives only an event.
+// Never include site text or metadata in an alert.
 const groupId = 'ram-private-alerts';
 const message = 'You have a new notification.';
 function isDiscord(url) {
   try { return new URL(url).origin === 'https://discord.com' && url.startsWith('https://'); }
   catch { return false; }
+}
+
+// Use the count at the start of a Discord tab title. A channel name or
+// username containing a number later in the title is not an unread badge.
+function unreadCount(title) {
+  const badge = /^\s*\((\d{1,6})\+?\)\s*Discord\b/i.exec(title);
+  if (badge) return Number(badge[1]);
+  return /^\s*Discord\b/i.test(title) ? 0 : null;
+}
+
+// Track only the unread total and short-lived timestamps per document.
+// Match a title change and a page notification in either order, one to one.
+function createDiscordTracker(now = Date.now) {
+  let previous = null;
+  let unmatched = [];
+  function accept(source) {
+    const time = now();
+    unmatched = unmatched.filter(entry => time - entry.time < 2000);
+    const paired = unmatched.findIndex(entry => entry.source !== source);
+    if (paired !== -1) {
+      unmatched.splice(paired, 1);
+      return false;
+    }
+    unmatched.push({source,time});
+    if (unmatched.length > 20) unmatched.shift();
+    return true;
+  }
+  return {
+    baseline(title) { previous = unreadCount(title); },
+    titleChanged(title) {
+      const count = unreadCount(title);
+      if (count === null) return false;
+      const increased = previous !== null && count > previous;
+      previous = count;
+      return increased && accept('title');
+    },
+    pageAlert() { return accept('page'); }
+  };
 }
 
 function createPrivateAlerts({ Notification, platform = process.platform, now = Date.now }) {
@@ -58,4 +96,4 @@ function createPrivateAlerts({ Notification, platform = process.platform, now = 
   return { clear, show };
 }
 
-module.exports = { createPrivateAlerts, isDiscord };
+module.exports = { createPrivateAlerts, createDiscordTracker, isDiscord };

@@ -177,3 +177,29 @@ test('locked alerts are off until selected, and enabling them does not authorize
   await signal(id);
   await expect.poll(delivered).toHaveLength(1);
 });
+
+test('a Discord badge increase behind the PIN triggers one generic alert even with a page signal',async()=>{
+  await fixture();
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.set(uuid,'4502');
+    await phantom.privateAlerts.set({enabled:true,locked:true});
+  });
+  const id = await visit();
+  const title = value => app.evaluate(({webContents},{id,value})=>
+    webContents.fromId(id).executeJavaScript('document.title='+JSON.stringify(value)),{id,value});
+  await title('(3) Discord | Friends');
+  await expect(page.locator('.tab.active')).toContainText('(3) Discord');
+  await page.evaluate(()=>phantom.security.lock());
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  expect(await delivered()).toHaveLength(0);
+  await title('(4) Discord | Private sender');
+  await expect(page.locator('#lockedAlert')).toBeVisible();
+  await expect.poll(delivered).toHaveLength(1);
+  await signal(id);
+  await title('(4) Discord | Other');
+  await title('Discord | Friends');
+  await title('(1) Discord | Friends');
+  await expect.poll(delivered).toHaveLength(2);
+  expect((await delivered()).map(n=>n.body)).toEqual(Array(2).fill('You have a new notification.'));
+});

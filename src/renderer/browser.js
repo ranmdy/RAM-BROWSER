@@ -320,6 +320,12 @@ async function submitPin() {
         $('#pinOverlay').classList.remove('show');
         hideFocusBlur();
         if (awaitingStartup && r === 'valid') await startBrowsing();
+        else if (r === 'valid') for (const t of tabs.values()) {
+          if (t.deferred && slotFor(t) && isDiscordTab(t)) {
+            clearTimeout(t.pendingStart);
+            scheduleDiscordLoad(t);
+          }
+        }
         awaitingStartup = false;
       } else {
         showToast(error || 'Unable to unlock. Try again.', 6000);
@@ -581,9 +587,44 @@ function favText(title) { return (title.replace(/^https?:\/\//, '').trim()[0] ||
 function activeTab() { return tabs.get(activeTabId); }
 
 // ── Tab rendering ─────────────────────────────────────────────────────────────
+const discordSlots = new Map();
+const discordContainers = ['default','work','social','research'];
+let nextDiscordLoad = 0;
+function slotFor(tab) { return discordSlots.get(tab.container); }
+function scheduleDiscordLoad(tab) {
+  // Stagger startup so restoring twenty independent renderers does not
+  // block the tab strip. Selecting a waiting tab loads it immediately.
+  const now = performance.now();
+  nextDiscordLoad = Math.max(now,nextDiscordLoad)+1000;
+  tab.deferred = true;
+  tab.pendingStart = setTimeout(()=>{
+    if (tabs.get(tab.id)===tab && tab.deferred && !lockScreenMode) navigateTab(tab,tab.url,false);
+  },nextDiscordLoad-now);
+}
+function isDiscordTab(tab) {
+  return tab.url?.startsWith('https://discord.com/') && (discordContainers.includes(tab.container) || !!slotFor(tab));
+}
+function openDiscordTabs() {
+  if (!hasBridge || lockScreenMode || $('#pinOverlay').classList.contains('show')) return;
+  const blank = tabs.size===1 && !activeTab()?.url ? activeTab() : null;
+  closeSettings();
+  closeAllPopovers();
+  const opened = (discordSlots.size ? [...discordSlots.keys()] : discordContainers).map(container=>{
+    const existing = [...tabs.values()].find(t=>t.container===container && isDiscordTab(t));
+    if (existing?.deferred && !existing.pendingStart) navigateTab(existing,existing.url,false);
+    return existing || createTab({url:'https://discord.com/app',container,active:false});
+  });
+  activateTab(opened[0].id);
+  if (blank) closeTab(blank.id);
+  snapshotTabs();
+}
+
 function renderTab(tab) {
   const cls = ['tab'];
-  if (containerClasses[tab.container]) cls.push(containerClasses[tab.container]);
+  const slot = slotFor(tab);
+  const group = slot?.group || tab.container;
+  if (containerClasses[group]) cls.push(containerClasses[group]);
+  if (slot && isDiscordTab(tab)) cls.push('account-tab');
   if (tab.id === activeTabId) cls.push('active');
   tab.el.className = cls.join(' ');
 
@@ -594,6 +635,7 @@ function renderTab(tab) {
   fav.textContent = tab.url ? favText(tab.title) : '';
   fav.classList.toggle('empty',!tab.url);
   tab.el.title = tab.title;
+  tab.el.removeAttribute('aria-label');
 
   const ttl = document.createElement('span');
   ttl.className = 'title';
@@ -604,7 +646,16 @@ function renderTab(tab) {
   cls2.className = 'close';
   cls2.textContent = '×';
 
-  tab.el.replaceChildren(fav, ttl, cls2);
+  if (slot || isDiscordTab(tab)) {
+    const label = slot?.label || tab.container[0].toUpperCase()+tab.container.slice(1);
+    tab.el.title = label+' · '+tab.title;
+    const badge = document.createElement('span');
+    badge.className = 'discord-container';
+    badge.textContent = slot?.short || label;
+    badge.style.setProperty('--tint','var(--c-'+group+')');
+    if (slot) tab.el.setAttribute('aria-label',tab.el.title);
+    tab.el.replaceChildren(badge,ttl,cls2);
+  } else tab.el.replaceChildren(fav, ttl, cls2);
 }
 
 // ── Tab context menu ──────────────────────────────────────────────────────────
@@ -684,7 +735,8 @@ function createTab({ title = 'New Tab', url = '', container = 'default', active 
   $('#tabBar').insertBefore(el, $('.tab-bar-end'));
   renderTab(tab);
   if (active) activateTab(id);
-  if (url && !deferred) navigateTab(tab, url, active);
+  if (url && !active && slotFor(tab) && isDiscordTab(tab)) scheduleDiscordLoad(tab);
+  else if (url && !deferred) navigateTab(tab, url, active);
   snapshotTabs();
   return tab;
 }
@@ -699,10 +751,12 @@ function navigateTab(tab, rawUrl, activate = true) {
   const url = normalizeAddress(rawUrl);
   if (!url) return;
   if (!hasBridge) { showToast('Run npm start to browse inside Ram Browser.'); return; }
+  clearTimeout(tab.pendingStart);
+  tab.pendingStart = null;
   tab.deferred = false;
   tab.failed = false; tab.url = url; tab.title = titleFromUrl(url); tab.loading = true;
   renderTab(tab);
-  phantom.tabViews.navigate(tab.id, url, partitionByContainer[tab.container] || partitionByContainer.default);
+  phantom.tabViews.navigate(tab.id, url, slotFor(tab)?.id || partitionByContainer[tab.container] || partitionByContainer.default);
   if (activate) activateTab(tab.id);
 }
 
@@ -716,6 +770,7 @@ function activateTab(id) {
   activeTabId = id;
   const tab = activeTab();
   if (!tab) return;
+  tab.el.removeAttribute('data-alert');
   if (tab.deferred && tab.url) navigateTab(tab,tab.url,false);
   for (const item of tabs.values()) item.el.classList.toggle('active', item.id === id);
   const browsing = Boolean(tab.url);
@@ -743,8 +798,8 @@ if (hasBridge) {
 function updateToolbarForTab(tab) {
   $('#discordBell').hidden = tab.container === 'finance' || !tab.url?.startsWith('https://discord.com/');
   const ui = $('#urlInput'); if (ui && document.activeElement !== ui) ui.value = tab.url || '';
-  $('#addressContainer').textContent = tab.container === 'default' ? '' : tab.container;
-  $('#addressContainer').style.color = 'var(--c-'+tab.container+')';
+  $('#addressContainer').textContent = slotFor(tab)?.label || (tab.container === 'default' ? '' : tab.container);
+  $('#addressContainer').style.color = 'var(--c-'+(slotFor(tab)?.group || tab.container)+')';
   $$('#spaces button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.space===tab.container)));
   $('#loadFailure').hidden = !tab.failed;
   $('#errorMessage').textContent = tab.failed || '';
@@ -759,6 +814,7 @@ function updateToolbarForTab(tab) {
 function closeTab(id) {
   const tab = tabs.get(id);
   if (!tab) return;
+  clearTimeout(tab.pendingStart);
   if (tab.url && hasBridge) phantom.tabViews.close(tab.id);
   tab.el.remove();
   tabs.delete(id);
@@ -916,6 +972,7 @@ window.phantom?.privacy?.onPanic?.(() => resetPanicUI());
 window.phantom?.browser?.onNewTabRequest?.((url) => { const t = createTab({ title: titleFromUrl(url), container: activeTab()?.container, active:true, useHome:false }); navigateTab(t, url); });
 
 // ── Menu bar IPC (from main process custom menu) ───────────────────────────
+window.phantom?.menu?.onDiscordTabs?.(openDiscordTabs);
 window.phantom?.menu?.onNewTab?.(() => { createTab({ active: true }); $('#urlInput')?.focus(); });
 window.phantom?.menu?.onCloseTab?.(() => { if (activeTabId) closeTab(activeTabId); });
 window.phantom?.menu?.onReload?.(() => { const t = activeTab(); if (t?.url) phantom?.tabViews?.reload?.(t.id); });
@@ -1639,6 +1696,14 @@ async function startBrowsing() {
 }
 
 (async () => {
+  if (hasBridge) {
+    for (const slot of await phantom.tabs.discordSlots()) discordSlots.set(slot.id,slot);
+    if (discordSlots.size) {
+      document.title = 'RAM Discord';
+      document.body.classList.add('discord-workspace');
+      $('#ctxWipeContainer').textContent = 'Wipe this session';
+    }
+  }
   initShell();
   initSecurity();
   initGhostMode();

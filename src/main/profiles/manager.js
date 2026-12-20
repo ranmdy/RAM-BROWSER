@@ -49,8 +49,9 @@ const CONTAINERS = ['default', 'work', 'social', 'finance', 'research'];
 /**
  * Initialise the profile manager.
  * @param {string} userDataPath  app.getPath('userData')
+ * @param {boolean} discordWorkspace Seed only a completely new workspace.
  */
-async function init(userDataPath) {
+async function init(userDataPath,discordWorkspace = false) {
   profilesRoot = path.join(userDataPath, 'profiles');
   await fs.mkdir(profilesRoot, { recursive: true });
 
@@ -58,7 +59,9 @@ async function init(userDataPath) {
   const index = await loadIndex();
   await migrateKeys(index);
   if (index.profiles.length === 0) {
-    await createProfile({ name: DEFAULT_PROFILE_NAME, color: DEFAULT_PROFILE_COLOR });
+    if (discordWorkspace) await createProfile({name:'Discord'},undefined,true);
+    else await createProfile({ name: DEFAULT_PROFILE_NAME, color: DEFAULT_PROFILE_COLOR });
+    return true;
   }
 }
 
@@ -97,7 +100,7 @@ async function saveIndex(index) {
  * @param {function} [initializeSaved] Synchronously seed a new persistent profile before publishing.
  * @returns {Promise<object>}  Profile descriptor
  */
-async function createProfile(opts = {}, initializeSaved) {
+async function createProfile(opts = {}, initializeSaved, discordWorkspace = false) {
   const { name, color = '#a78bfa', hidden = false, pin, decoyPin, decoyTargetUuid } = opts;
 
   const uuid = crypto.randomUUID();
@@ -130,7 +133,7 @@ async function createProfile(opts = {}, initializeSaved) {
   // Write initial encrypted prefs
   const index = await loadIndex();
   const prefs = defaultPrefs(name, color);
-  prefs.privateAlerts = { enabled:false, locked:false, ...defaultStyle(index.profiles.length) };
+  prefs.privateAlerts = { enabled:discordWorkspace, locked:false, ...defaultStyle(index.profiles.length) };
   await writePrefs(uuid, prefs, key);
 
 
@@ -149,8 +152,8 @@ async function createProfile(opts = {}, initializeSaved) {
 
   // Only the main process can supply this callback. Finish a new import
   // before publishing the profile, leaving the active profile untouched.
-  if (initializeSaved) {
-    try { initializeSaved(profileDir,key); }
+  if (initializeSaved || discordWorkspace) {
+    try { initializeSaved?.(profileDir,key); }
     catch (err) { await fs.rm(profileDir,{recursive:true,force:true}); throw err; }
     Object.assign(descriptor,{rememberSignIns:true,savedWipeMs:0,savedWipeOnQuit:false});
   }

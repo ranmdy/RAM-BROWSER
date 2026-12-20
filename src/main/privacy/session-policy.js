@@ -6,12 +6,12 @@ const validInterval = ms => Number.isSafeInteger(ms) && ms >= HOUR && ms <= 168 
 
 // Only the main process chooses partition identities. The renderer continues
 // to send logical container names, never a filesystem path or profile ID.
-function partitionsFor(uuid, remember) {
+function partitionsFor(uuid, remember, names = CONTAINERS) {
   if (remember && !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(uuid)) {
     throw Error('Invalid profile ID');
   }
   const prefix = remember ? 'persist:ram-' + uuid + '-' : 'ram-';
-  return new Map(CONTAINERS.map(name => [name, prefix + name]));
+  return new Map(names.map(name => [name, prefix + name]));
 }
 
 // The on-disk mode and its cleanup settings are non-secret metadata. They must

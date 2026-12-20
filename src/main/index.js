@@ -23,7 +23,11 @@ const shellURL = pathToFileURL(path.join(__dirname, '../../phantom-browser-ui.ht
 
 
 // ── containers ────────────────────────────────────────────────────────────────
-const { CONTAINERS, HOUR, validInterval, partitionsFor, policyFor } = require('./privacy/session-policy');
+const { CONTAINERS, HOUR, validInterval, partitionsFor: makePartitions, policyFor } = require('./privacy/session-policy');
+const discord = require('./privacy/discord-workspace');
+const discordWorkspace = require('../../package.json').ramWorkspace === 'discord';
+const sessionNames = discordWorkspace ? [...discord.slots.map(slot=>slot.id),'finance'] : CONTAINERS;
+const partitionsFor = (uuid,remember) => makePartitions(uuid,remember,sessionNames);
 const PARTITIONS = partitionsFor(null, false);
 let rememberSignIns = false;
 let savedWipeOnQuit = false;
@@ -34,7 +38,13 @@ let quitting = false;
 // ── env config ────────────────────────────────────────────────────────────────
 // Test hook: point userData at a scratch dir so e2e runs never touch the
 // real profiles/prefs on this machine.
-if (process.env.RAM_USER_DATA) app.setPath('userData', process.env.RAM_USER_DATA);
+if (discordWorkspace) {
+  app.setName('RAM Discord');
+  const root = process.env.RAM_USER_DATA || path.join(app.getPath('appData'),'RAM Discord');
+  require('node:fs').mkdirSync(root,{recursive:true,mode:0o700});
+  app.setPath('userData',root);
+  app.setPath('sessionData',root);
+} else if (process.env.RAM_USER_DATA) app.setPath('userData', process.env.RAM_USER_DATA);
 
 // One writer per userData directory, including counters and profile migrations.
 if (!app.requestSingleInstanceLock()) app.exit(0);
@@ -213,7 +223,7 @@ const { artworks, tones, defaultStyle, resolveStyle, notificationStyle } = requi
 const { createDesktopAlert } = require('./privacy/desktop-alert');
 const desktop = createDesktopAlert();
 const canIllustrate = process.platform === 'darwin';
-const alerts = createPrivateAlerts({ Notification, desktop });
+const alerts = createPrivateAlerts({ Notification, desktop, burstLimit:discordWorkspace ? discord.slots.length : 10 });
 const alertTabs = new Map();
 let alertDefault = defaultStyle();
 let alertPrefs = {enabled:false, locked:false, previews:true, toneForSilent:true, illustrated:canIllustrate, ...alertDefault};
@@ -308,7 +318,10 @@ function showDiscordAlert(tab, wc, registration, payload) {
   const details = previews ? discordDetails(payload,wc.getTitle()) : null;
   if (previews && !details) return;
   const illustrated = desktop.available(alertPrefs);
+  const slot = discordWorkspace && discord.slots.find(s=>ws.partitions.get(s.id)===ws.tabViews.get(tabId)?.__ramPartition);
+  if (slot && details) details.source = 'Discord · '+slot.label;
   ws.win.webContents.send('private-alert:event',{
+    tabId:slot && !isScreenLocked ? tabId : undefined,
     art:alertPrefs.art,desktop:illustrated,details:illustrated ? null : details
   });
   alerts.show({
@@ -441,7 +454,7 @@ function getPrivacyReport() {
 }
 
 // ── chromium flags ────────────────────────────────────────────────────────────
-app.setName('Ram Browser');
+if (!discordWorkspace) app.setName('Ram Browser');
 app.commandLine.appendSwitch('disable-features', 'AutofillServerCommunication,BatteryStatusManager,WebXR,GenericSensor');
 app.commandLine.appendSwitch('dns-prefetch-disable');
 app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
@@ -815,7 +828,7 @@ async function createBrowserWindow(profile = null) {
   let winPartitions;
   if (profile) {
     const ns = `ram-p${profile.uuid + '-' + require('node:crypto').randomUUID()}`;
-    winPartitions = new Map(CONTAINERS.map((c) => [c, `${ns}-${c}`]));
+    winPartitions = new Map(sessionNames.map((c) => [c, `${ns}-${c}`]));
     for (const partition of winPartitions.values()) extraPartitions.add(partition);
     await Promise.all(
       [...winPartitions.values()].map((partition) =>
@@ -1028,7 +1041,8 @@ function getOrCreateTabView(ws, tabId, partition) {
     sendWin('tabview:title-updated', { tabId, title });
   });
 
-  view.webContents.on('did-navigate', (_e, url) => {
+  view.webContents.on('did-navigate', (_e, url, status) => {
+    if (discordWorkspace) view.discordLoaded = status >= 200 && status < 300 && isDiscord(url);
     sendWin('tabview:navigated', {
       tabId, url,
       canGoBack: view.webContents.navigationHistory.canGoBack(),
@@ -1269,6 +1283,7 @@ function buildAppMenu(profiles = []) {
       label: 'File',
       submenu: [
         { label: 'New Tab', accelerator: 'CommandOrControl+T', click: () => send('menu:new-tab') },
+        { label: discordWorkspace ? 'Open 20 Discord Tabs' : 'Open Four Discord Tabs', click: () => send('menu:discord-tabs') },
         { label: 'New Window', accelerator: 'CommandOrControl+N', click: () => { createBrowserWindow(null).catch(() => {}); } },
         {
           label: 'New Profile Window',
@@ -1354,7 +1369,7 @@ app.whenReady().then(async () => {
   }
 
   // 2. Init profile manager (creates default profile if needed)
-  await profileManager.init(app.getPath('userData'));
+  const newProfile = await profileManager.init(app.getPath('userData'),discordWorkspace);
   for (const profile of await profileManager.listProfiles(true)) {
     if (profile.hasPin) await pinGuard.recover(profile.uuid);
   }
@@ -1371,11 +1386,31 @@ app.whenReady().then(async () => {
     // Never create a replacement key when secure storage is unavailable.
     const key = isScreenLocked ? null : await profileManager.resolveKey(activeProfile);
     await activateProfile(activeProfile, key);
+    if (newProfile && discordWorkspace) {
+      await tabSnapshotManager.writeDirect(discord.initialTabs(),0);
+    }
     if (!isScreenLocked && !proxyUrl && !routingError) await ghost.resume();
   }
 
   // 4. Create window
   createMainWindow();
+  // Optional, one-shot readiness check for a fresh desktop launch. No
+  // debugging port, page scripts, URLs, profile IDs or account information.
+  if (discordWorkspace && process.argv.includes('--discord-startup-summary')) {
+    let checks = 0;
+    const timer = setInterval(()=>{
+      const views = windows.get(mainWindow?.id)?.tabViews;
+      if (!views || ++checks > 60) { clearInterval(timer); return; }
+      const loaded = new Set();
+      for (const view of views.values()) {
+        const wc = view.webContents;
+        if (view.discordLoaded && !wc.isDestroyed() && !wc.isLoadingMainFrame() && isDiscord(wc.getURL()) &&
+            alertTabs.has(wc) && wc.session.isPersistent()) loaded.add(wc.session);
+      }
+      console.info('RAM Discord startup · persistent Discord sessions ready · '+loaded.size);
+      if (loaded.size===discord.slots.length) clearInterval(timer);
+    },2000);
+  }
 
   // Register global keyboard shortcut for panic (Cmd+Shift+X on macOS, Ctrl+Shift+X on Win/Linux).
   // Single panic path: performPanic() wipes in main (works even if the
@@ -1690,7 +1725,7 @@ handle('wipe:trigger-now', async () => {
 // Per-container wipe — wipes the SENDER window's container partition
 // (an isolated profile window wipes its own namespaced session)
 handle('wipe:container', async (e, { container }) => {
-  if (!CONTAINERS.includes(container)) return { ok: false, reason: 'unknown_container' };
+  if (!sessionNames.includes(container)) return { ok: false, reason: 'unknown_container' };
   const ws = winStateFor(e.sender);
   const partition = ws.partitions.get(container);
   sessionEpoch++;
@@ -1704,7 +1739,7 @@ handle('wipe:container', async (e, { container }) => {
     }
     alerts.clear();
     sendGlobalProfileWindows('private-alert:event',{clear:true});
-    await Promise.all([clearPartition(partition),clearSavedWindows(targetProfile,container)]);
+    await Promise.all([clearPartition(partition),clearSavedWindows(CONTAINERS.includes(container) ? targetProfile : null,container)]);
     // destroyTabView revoked the selected container's grants.
     return { ok: true, container };
   } catch (err) {
@@ -1732,6 +1767,7 @@ function canChangeStorage(ws) {
   return storagePolicy(ws).writable && !resetting && !quitting && !panicPromise &&
     !profileSwitchInProgress && !changingRoute && !['connecting','disconnecting'].includes(ghost.phase) && !!activeProfileUuid;
 }
+handle('discord:slots', () => discordWorkspace ? discord.slots : []);
 handle('storage:get', e => storagePolicy(winStateFor(e.sender)));
 handle('storage:remember', async (e, enabled) => {
   const ws = winStateFor(e.sender);

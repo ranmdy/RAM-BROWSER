@@ -78,9 +78,19 @@ The illustrated pop-up runs outside Notification Center and can appear and play 
 
 The artwork and sound assets ship with the project. To regenerate them, run `node scripts/generate-alert-art.js` with librsvg installed and `node scripts/generate-alert.js`.
 
+## Using several Discord accounts
+
+In regular RAM, **File → Open Four Discord Tabs** opens or reuses one tab in each of Default, Work, Social and Research. These tabs use the current profile’s storage and notification preferences.
+
+The separate **RAM Discord** build for Apple Silicon opens 20 independent sessions in one window. D1–D5, W1–W5, S1–S5 and R1–R5 are four color groups. Even tabs in the same group have separate site storage. Sign in to one account per tab and enable desktop notifications in Discord for each account. Keep those tabs open. **File → Open 20 Discord Tabs** restores missing sessions without duplicating open Discord tabs. Twenty running pages can use substantial memory.
+
+The initial Discord profile keeps eligible sign-ins in `~/Library/Application Support/RAM Discord` and enables alerts with unlocked previews. Discord can still expire a session. There is no initial PIN, timer or wipe on quit. To get alerts behind the PIN screen, set a PIN and enable **Allow alerts while RAM is locked**. Panic and full wipes clear the sessions. Your regular RAM profile has separate storage.
+
+A red dot marks a background tab that received an alert while unlocked. Selecting it clears the dot. An illustrated preview identifies the session, and clicking the card opens its tab. Rapid events can share a card and chime. Discord decides whether to send each notification.
+
 ## Private Discord alerts
 
-1. Click the bell in a Discord tab or open **Settings → Notifications**. Enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.
+1. Click the bell in a Discord tab or open **Settings → Notifications**. Enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off in regular RAM.
 2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. These macOS permissions apply to native delivery. Check output volume for illustrated alerts.
 3. Keep [Discord](https://discord.com/app) open in a regular tab outside Finance. Enable desktop notifications in [Discord settings](https://support.discord.com/hc/en-us/articles/215253258-Notifications-Settings-101). RAM attaches to an open tab immediately. Reload once if Discord cached the previous permission.
 4. In Discord, open a server’s **Notification Settings**. Choose the server default, then use **Notification Overrides** for a category or channel. Choose **All Messages** for every post, **Only @mentions** for mentions, or **Mute** for quiet channels. Discord can still allow mentions through a server mute. Review its suppression settings for @everyone, @here and roles. See [Discord’s mute guide](https://support.discord.com/hc/en-us/articles/209791877-How-do-I-mute-and-disable-notifications-for-specific-channels).
@@ -93,7 +103,7 @@ Discord Web can play its own ping and send a [silent desktop notification](https
 
 RAM follows desktop notification requests from the open Discord page. RAM doesn’t read your chat history, query your account settings or require a bot. A badge change alone no longer triggers an alert because the total cannot identify a muted channel. This also applies to DMs. If Discord only plays a sound or changes the badge, RAM stays quiet. Try switching away from the conversation and testing with a message from someone else.
 
-RAM handles the page’s Notification constructor and page calls to showNotification. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. Rapid messages can share a card and tone. RAM limits desktop alerts to ten per five seconds.
+RAM handles the page’s Notification constructor and page calls to showNotification. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. Rapid messages can share a card and tone. RAM limits desktop alerts to ten per five seconds in the regular browser and twenty per five seconds in RAM Discord.
 
 ## Bring a window over from Orion
 
@@ -137,6 +147,14 @@ npm run pack -- --publish never
 ```
 
 The two engine checks require the optional installation. The normal VPN test launches RAM with a disposable profile, disables host resolution in the helper, exercises all four country selections and verifies proxy selection in five containers. Running `npm run test:vpn -- --live` additionally contacts CyberGhost and Cloudflare from a disposable RAM profile, compares the public IP before and during connection, disconnects and checks the original route. Append `--all` for all four countries. Use this only when you intend to make those external requests. Device tests use simulated tracks by default. Only set `RAM_LOCAL_MEDIA_TEST=1` for an intentional camera and microphone check.
+
+To build and test the dedicated workspace on Apple Silicon, run the following with the packaged app closed. Tests use disposable storage and simulated Discord pages.
+
+```sh
+npm run pack:discord
+RAM_DISCORD_EXE="$PWD/dist/discord-workspace/mac-arm64/RAM Discord.app/Contents/MacOS/RAM Discord" \
+  npm run test:e2e -- discord-tabs.e2e.js --reporter=list
+```
 
 ### macOS release workflow
 

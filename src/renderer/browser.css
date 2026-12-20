@@ -219,3 +219,18 @@ body.fullscreen .tab-bar {padding-left:10px}
 #privateBanner .alert-copy {max-width:68%;grid-template-columns:minmax(0,1fr)}
 #privateBanner strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:900px) {#discordBell span {display:none}}
+.tab:has(.discord-container) {min-width:145px}
+.discord-container {display:inline-flex;align-items:center;gap:5px;font-weight:600;font-size:11px;color:var(--tint);flex-shrink:0}
+.discord-container::before {content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+/* Short, persistent labels keep twenty independent sessions in reach. */
+.discord-workspace .tab-bar {gap:3px}
+.tab.account-tab {min-width:47px;max-width:80px;flex:1 1 60px;justify-content:center;padding:0;gap:0}
+.tab.account-tab .discord-container {font-size:12px;font-variant-numeric:tabular-nums;gap:0;position:relative}
+.tab.account-tab .discord-container:before,.tab.account-tab .title {display:none}
+.tab.account-tab .close {display:none}
+.tab.account-tab:hover .close {display:block;position:absolute;right:0;top:0;height:14px;width:14px;font-size:11px;line-height:12px}
+.tab.account-tab[data-alert] .discord-container:after {content:'';position:absolute;top:-3px;right:-8px;border-radius:50%;background:var(--red);height:6px;width:6px}
+.tab.account-tab.active {box-shadow:inset 0 -2px var(--accent)}
+.tab.account-tab + .tab.account-tab.container-work:not(.container-work + .container-work),
+.tab.account-tab + .tab.account-tab.container-social:not(.container-social + .container-social),
+.tab.account-tab + .tab.account-tab.container-research:not(.container-research + .container-research) {margin-left:7px}

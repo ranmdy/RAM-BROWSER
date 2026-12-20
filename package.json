@@ -13,6 +13,7 @@
     "test:e2e": "npx playwright test --config test/e2e/playwright.config.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
+    "pack:discord": "electron-builder --mac --arm64 --dir --publish never -c.directories.output=dist/discord-workspace -c.productName='RAM Discord' -c.appId=com.rambrowser.discord -c.extraMetadata.ramWorkspace=discord -c.extraMetadata.name=ram-discord",
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
     "dist:linux": "electron-builder --linux",

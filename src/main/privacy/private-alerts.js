@@ -27,7 +27,7 @@ function discordDetails(payload,title) {
   return {heading:sender || (preview ? 'Discord' : total), detail:preview || (sender ? total : ''), total};
 }
 
-function createPrivateAlerts({ Notification, desktop, platform = process.platform, now = Date.now }) {
+function createPrivateAlerts({ Notification, desktop, platform = process.platform, now = Date.now, burstLimit = 10 }) {
   const pending = new Set();
   let recent = [];
   let used = false;
@@ -50,7 +50,7 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
     // are used for tracking, grouping or deduplication.
     const time = now();
     recent = recent.filter(stamp => time - stamp < 5000);
-    if (recent.length >= 10) return false;
+    if (recent.length >= burstLimit) return false;
     recent.push(time);
     let item;
     try {

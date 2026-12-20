@@ -151,6 +151,7 @@ contextBridge.exposeInMainWorld('phantom', {
 
   // ── tab snapshots ────────────────────────────────────────────────────────────
   tabs: {
+    discordSlots: () => ipcRenderer.invoke('discord:slots'),
     snapshot: (tabs, activeIndex) => ipcRenderer.send('tabs:snapshot', { tabs, activeIndex }),
     restore:  ()                   => ipcRenderer.invoke('tabs:restore')
   },
@@ -242,6 +243,7 @@ contextBridge.exposeInMainWorld('phantom', {
   notify: (title, body) => ipcRenderer.send('app:notify', { title, body }),
 
   menu: {
+    onDiscordTabs: cb => ipcRenderer.on('menu:discord-tabs', () => cb()),
     onNewTab:     (cb) => ipcRenderer.on('menu:new-tab',    (_e) => cb()),
     onCloseTab:   (cb) => ipcRenderer.on('menu:close-tab',  (_e) => cb()),
     onReload:     (cb) => ipcRenderer.on('menu:reload',      (_e) => cb()),

@@ -121,7 +121,7 @@ function initAlerts() {
     clearPrivateBanner();
     paintAlert(banner,art);
     if (details) {
-      banner.querySelector('.alert-brand').textContent = 'Discord';
+      banner.querySelector('.alert-brand').textContent = details.source || 'Discord';
       banner.querySelector('strong').textContent = [details.heading,details.detail].filter(Boolean).join(' · ');
     }
     banner.hidden = false;
@@ -135,6 +135,7 @@ function initAlerts() {
   phantom.privateAlerts.onChange(renderAlertSettings);
   phantom.privateAlerts.onEvent(event => {
     if (event.clear) {
+      for (const tab of tabs.values()) tab.el.removeAttribute('data-alert');
       clearTimeout(hideTimer);
       clearPrivateBanner();
       $('#lockedAlert').hidden = true;
@@ -143,6 +144,9 @@ function initAlerts() {
     if (event.failed) {
       if (!lockScreenMode) { feedback.textContent = failed; showToast(failed); }
       return;
+    }
+    if (event.tabId && !lockScreenMode && event.tabId!==activeTabId) {
+      tabs.get(event.tabId)?.el.setAttribute('data-alert','');
     }
     if (lockScreenMode) {
       paintAlert($('#lockedAlert'),event.art);

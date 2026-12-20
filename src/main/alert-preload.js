@@ -10,7 +10,7 @@ ipcRenderer.once('card:init',async (_event,{art,sound,body,details})=>{
   function render(preview) {
     const detail = document.getElementById('detail');
     card.classList.toggle('detailed',!!preview);
-    document.getElementById('source').textContent = preview ? 'Discord' : 'RAM Browser';
+    document.getElementById('source').textContent = preview ? (preview.source || 'Discord') : 'RAM Browser';
     document.getElementById('body').textContent = preview?.heading || body;
     detail.textContent = preview?.detail || '';
     detail.hidden = !detail.textContent;

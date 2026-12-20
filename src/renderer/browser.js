@@ -1307,13 +1307,9 @@ function openSettings() {
   applySettingsToUI();
 }
 function closeSettings() {
+  // The shell's overlay observer restores the native view. Reactivating
+  // the same tab later would overwrite any address the user just typed.
   $('#settingsView').classList.remove('open');
-  // Wait for the browser to paint the settings-hidden state before restoring
-  // the native WebContentsView, otherwise a ghost frame of the settings page
-  // flashes through the compositing layer.
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (activeTabId) activateTab(activeTabId);
-  }));
 }
 
 function applySettingsToUI() {

@@ -95,6 +95,18 @@ RAM follows desktop notification requests from the open Discord page. RAM doesn�
 
 RAM handles the page’s Notification constructor and page calls to showNotification. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. Rapid messages can share a card and tone. RAM limits desktop alerts to ten per five seconds.
 
+## Bring a window over from Orion
+
+1. Keep the original window open. Bring it forward in Orion, switch back to RAM’s main window and open **Settings → Import from Orion → Preview window**. The macOS helper asks Orion for the addresses of the front window only. Allow Automation if prompted. Alternatively, choose **Paste tab links instead** and paste one web address per line.
+2. Review the [window preview](docs/assets/ram-orion-preview.png). Deselect any tabs you do not need. Counts refer to hostnames, so two tabs on one site may represent several accounts. Review the paths before saving. RAM strips query strings and fragments and skips unsupported links, including common authentication callbacks. Some pages may open at a different view. The limit is 500 tabs per preview.
+3. Name the window and choose the destination. Use the same persistent RAM profile and container where you already use the site, if available. Keep accounts managed by one website’s account switcher together. Choose separate containers for independent sign-ins on the same site. Repeated hosts in the same container’s existing lists are flagged.
+4. **Save window** keeps the selected addresses and manual checklist encrypted under the destination profile key. The current private session can stay open while **Create profile & save** creates a separate persistent profile. New profiles created here start with Remember sign-ins on, automatic cleanup off and no PIN. Set a PIN in Security after switching. Switching away from a private profile clears that session, so save any work first.
+5. In the destination profile, return to **Import from Orion** and select the same container. Use **Visit** for one site or **Open tabs** for the group. RAM reuses matching tabs, adds missing tabs in order and loads them when selected. Verify the website’s account switcher and check each site manually. The list and progress survive a restart. **Remove list** leaves open tabs and site storage alone.
+
+RAM does not transfer Orion passwords, active sessions or unsaved forms. A site may require you to authenticate each account in RAM. Keep Orion available until you have verified access. A preview is discarded on leaving the panel or PIN lock. Panic, profile wipes and container wipes remove the corresponding saved lists. Removing a list does not erase a tab already saved for startup.
+
+The Mac build uses Xcode command line tools to compile the local Orion reader during packaging. The packaged app includes the reader. Local development uses the Swift toolchain. Other platforms support pasted links.
+
 ## Import your own cookies
 
 1. Start with a trusted WebExtension JSON export or Netscape `cookies.txt` file. A bookmark or password export will not work. Cookies may grant account access. Never send an export to someone else.

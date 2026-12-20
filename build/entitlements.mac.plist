@@ -8,6 +8,8 @@
   <!-- Allow Electron's renderer sandbox -->
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
   <!-- Network client access (browsing) -->
   <key>com.apple.security.network.client</key>
   <true/>

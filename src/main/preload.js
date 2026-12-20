@@ -4,6 +4,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('phantom', {
 
+  orion: {
+    preview: text => ipcRenderer.invoke('orion:preview',text),
+    manage: request => ipcRenderer.invoke('orion:manage',request)
+  },
   privateAlerts: {
     get: () => ipcRenderer.invoke('private-alert:get'),
     set: value => ipcRenderer.invoke('private-alert:set', value),

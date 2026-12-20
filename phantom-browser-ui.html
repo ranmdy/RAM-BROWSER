@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="src/renderer/controls.css">
 <link rel="stylesheet" href="src/renderer/alert.css">
 <link rel="stylesheet" href="src/renderer/browser.css">
+<link rel="stylesheet" href="src/renderer/orion.css">
 </head>
 <body>
 
@@ -251,6 +252,10 @@
         <div class="settings-nav-item" data-section="containers">
           <span class="settings-nav-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></span>
           Containers
+        </div>
+        <div class="settings-nav-item" data-section="orion">
+          <span class="settings-nav-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20m-13 5 3 3 3-3m-3 3V9"/></svg></span>
+          Import from Orion
         </div>
         <div class="settings-nav-item" data-section="import">
           <span class="settings-nav-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></span>
@@ -694,6 +699,41 @@
       </div>
 
       <!-- ── About ─────────────────────────────────────── -->
+      <div class="settings-section" id="s-orion">
+        <div class="settings-heading">Import from Orion</div>
+        <p class="settings-subheading">Bring over one window at a time. Keep Orion open while you check your accounts. Your passwords, active sign-ins and unsaved forms stay in Orion.</p>
+        <div class="s-group" id="orionSource">
+          <div class="s-row">
+            <div class="s-row-label"><strong>Front Orion window</strong><span>Bring the window you want to the front in Orion, then return here. macOS may ask for Automation access.</span></div>
+            <button class="s-btn primary" id="orionRead">Preview window</button>
+          </div>
+          <details id="orionPaste"><summary>Paste tab links instead</summary>
+            <p>Use Copy Tab Links in Orion. Paste one web address per line.</p>
+            <textarea id="orionLinks" aria-label="Orion tab links" rows="4" spellcheck="false" autocomplete="off"></textarea>
+            <button class="s-btn" id="orionParse">Preview links</button>
+          </details>
+        </div>
+        <div id="orionStatus" role="status"></div>
+        <div id="orionReview" class="s-group" hidden>
+          <div class="s-row">
+            <div class="s-row-label"><strong id="orionCount"></strong><span id="orionSummary"></span></div>
+            <button class="s-btn" id="orionCancel">Discard</button>
+          </div>
+          <p>Keep accounts that share a website’s account switcher in one container. Review the links before saving. Some pages may open without their original filters.</p>
+          <div id="orionRows"></div>
+          <div class="s-row"><label for="orionName">Window name</label><input class="s-input" id="orionName" maxlength="60" autocomplete="off"></div>
+          <div class="s-row"><label for="orionDestination">Save in</label><select id="orionDestination" class="s-select"></select></div>
+          <div class="s-row" id="orionNew"><label for="orionProfile">New profile name</label><input id="orionProfile" class="s-input" maxlength="40" autocomplete="off"></div>
+          <div class="s-row"><p id="orionPolicy"></p><button class="s-btn primary" id="orionSave">Save window</button></div>
+        </div>
+        <div class="s-group" id="orionLibrary">
+          <div class="s-row" id="orionContainerRow">
+            <div class="s-row-label"><strong id="orionOwner">Destination container</strong><span>Each container has separate sign-ins and window lists.</span></div>
+            <select id="orionContainer" class="s-select" aria-label="Destination container"></select>
+          </div>
+          <div id="orionSaved"></div>
+        </div>
+      </div>
       <div class="settings-section" id="s-import">
         <div class="settings-heading">Import cookies</div>
         <div class="settings-subheading">Bring your own cookie export from Orion or another browser into one container.</div>
@@ -875,6 +915,7 @@
 </div>
 
 <script src="src/renderer/landscape.js"></script>
+<script src="src/renderer/orion.js"></script>
 <script src="src/renderer/shell.js"></script>
 <script src="src/renderer/browser.js"></script>
 </body>

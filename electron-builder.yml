@@ -12,6 +12,7 @@ files:
 
 # Bundle into an asar archive, unpack native binaries
 asar: true
+afterPack: scripts/pack-orion.js
 # Argon2 ships Node-API prebuilds for our targets.
 npmRebuild: false
 asarUnpack:
@@ -39,6 +40,7 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   artifactName: "RAM-Browser-mac-${arch}-${version}.${ext}"
   extendInfo:
+    NSAppleEventsUsageDescription: "Preview the tab addresses of the front Orion window when you choose Import from Orion."
     NSCameraUsageDescription: "RAM requests camera access only for a website you allow in the media vault."
     NSMicrophoneUsageDescription: "RAM requests microphone access only for a website you allow in the media vault."
   gatekeeperAssess: false

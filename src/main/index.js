@@ -15,6 +15,7 @@ const { wipeEngine, formatCountdown } = require('./privacy/wipe-engine');
 const screenshotSecurity = require('./security/screenshot');
 const { stripDataUrlMetadata } = require('./security/exif-strip');
 const { createCyberGhost, probe } = require('./cyberghost');
+const orion = require('./privacy/orion');
 const { importCookies } = require('./privacy/cookie-import');
 const { routeStatus, evaluateRequest } = require('./privacy/request-policy');
 const { pathToFileURL } = require('node:url');
@@ -56,8 +57,8 @@ const pinGuard = createPinGuard({
     // unrelated session currently in the foreground.
     const profile = await profileManager.getProfile(uuid);
     if (!profile) throw Error('Unknown profile');
-    await clearSnapshotFiles(profileManager.profileDir(uuid));
-    if (profile.rememberSignIns) await Promise.all([...partitionsFor(uuid,true).values()].map(clearPartition));
+    await Promise.all([clearSavedWindows(uuid),clearSnapshotFiles(profileManager.profileDir(uuid)),
+      ...(profile.rememberSignIns ? [...partitionsFor(uuid,true).values()].map(clearPartition) : [])]);
   }
 });
 
@@ -218,12 +219,12 @@ let alertDefault = defaultStyle();
 let alertPrefs = {enabled:false, locked:false, previews:true, toneForSilent:true, illustrated:canIllustrate, ...alertDefault};
 let retainedRoute = false;
 
-function alertsAvailable() {
+function profileSessionReady() {
   return !!activeProfileKey && !activeProfileIsDecoy && !profileSwitchInProgress &&
     !panicPromise && !resetting && !quitting;
 }
 function alertState(ws) {
-  const writable = !!ws && !ws.profile && !isScreenLocked && alertsAvailable();
+  const writable = !!ws && !ws.profile && !isScreenLocked && profileSessionReady();
   return {
     writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked,
     previews:writable && alertPrefs.previews,
@@ -241,7 +242,7 @@ function notifyAlertPrefs() {
   }
 }
 function eligibleDiscordTab(wc) {
-  if (!alertPrefs.enabled || !wc || wc.isDestroyed() || !alertsAvailable()) return;
+  if (!alertPrefs.enabled || !wc || wc.isDestroyed() || !profileSessionReady()) return;
   const ws = winStateForTabContents(wc);
   if (!ws || ws.profile || ws.win.isDestroyed() || !isDiscord(wc.getURL())) return;
   const entry = [...ws.tabViews].find(([,view]) => view.webContents === wc);
@@ -249,7 +250,7 @@ function eligibleDiscordTab(wc) {
   return {ws, tabId:entry[0]};
 }
 function canPreviewAlerts() {
-  return alertPrefs.enabled && alertPrefs.previews && !isScreenLocked && !desktop.locked() && alertsAvailable();
+  return alertPrefs.enabled && alertPrefs.previews && !isScreenLocked && !desktop.locked() && profileSessionReady();
 }
 function setPreviewMode(previews, enabled = alertPrefs.enabled) {
   for (const wc of alertTabs.keys()) {
@@ -651,13 +652,19 @@ async function clearActiveSnapshot() {
   if (activeProfileUuid) await clearSnapshotFiles(profileManager.profileDir(activeProfileUuid));
 }
 
+// Capture the target profile before any asynchronous partition cleanup.
+async function clearSavedWindows(uuid,container) {
+  if (uuid) orion.clear(profileManager.profileDir(uuid),container);
+}
+
 async function clearManagedStorage() {
   resetAlerts();
   sessionEpoch++;
   for (const ws of windows.values()) {
     for (const id of ws.tabViews.keys()) destroyTabView(ws,id);
   }
-  await Promise.all([ghost.stop(), ...[...PARTITIONS.values(),...extraPartitions].map(clearPartition)]);
+  await Promise.all([ghost.stop(), ...[...PARTITIONS.values(),...extraPartitions].map(clearPartition),
+    clearSavedWindows(activeProfileUuid)]);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1441,7 +1448,7 @@ app.on('before-quit', async e => {
     await pinGuard.flush();
     await panicPromise;
     for (const uuid of pendingQuitWipes) {
-      await Promise.all([clearSnapshotFiles(profileManager.profileDir(uuid)),
+      await Promise.all([clearSavedWindows(uuid),clearSnapshotFiles(profileManager.profileDir(uuid)),
         ...[...partitionsFor(uuid, true).values()].map(clearPartition)]);
       pendingQuitWipes.delete(uuid);
     }
@@ -1551,6 +1558,49 @@ handle('cyberghost:reconnect', (e, enabled) => {
   return ghost.setReconnect(enabled);
 });
 
+function canMigrate(e,epoch) {
+  return !e.sender.isDestroyed() && winStateFor(e.sender)?.win===mainWindow &&
+    !isScreenLocked && profileSessionReady() && epoch===sessionEpoch;
+}
+let readingOrion = false;
+handle('orion:preview',async (e,text)=>{
+  const epoch = sessionEpoch;
+  if (!canMigrate(e,epoch)) return {error:'Unlock the main RAM window first.'};
+  if (typeof text==='string' && text.length<=1024*1024) {
+    return orion.preview(text.split(/\r?\n/).map(line=>line.trim()).filter(Boolean));
+  }
+  if (text!==undefined || readingOrion) return {error:'Finish the current preview or paste a shorter list.'};
+  readingOrion = true;
+  try {
+    const result = await orion.readWindow(app.isPackaged);
+    return canMigrate(e,epoch) ? result : {error:'Preview expired.'};
+  } finally { readingOrion = false; }
+});
+handle('orion:manage',(e,request)=>{
+  const epoch = sessionEpoch;
+  const valid = () => canMigrate(e,epoch) && request?.owner===activeProfileUuid;
+  return pinGuard.queue(async()=>{
+    if (!valid() || !CONTAINERS.includes(request.container)) return {error:'Unlock the main RAM window and try again.'};
+    try {
+      if (request.action==='add' && request.create) {
+        const name = typeof request.create==='string' && request.create.trim();
+        if (!name || name.length>40 || (await profileManager.listProfiles()).some(p=>p.name===name)) {
+          return {error:'Choose a unique profile name of up to 40 characters.'};
+        }
+        if (!valid()) return {error:'Profile changed. Start again.'};
+        await profileManager.createProfile({name},(dir,key)=>{
+          if (!valid()) throw Error('Profile changed');
+          orion.manage(dir,key,request);
+        });
+        refreshAppMenu().catch(()=>{});
+        return valid() ? {created:name} : {error:'Profile changed.'};
+      }
+      if (!rememberSignIns) return {error:'Use a new saved profile or select a persistent profile.'};
+      return orion.manage(profileManager.profileDir(activeProfileUuid),activeProfileKey,request);
+    } catch { return {error:'Could not access this window list. Check the selection and available storage.'}; }
+  });
+});
+
 handle('cookies:import', async (e,container) => {
   const ws = winStateFor(e.sender);
   const epoch = sessionEpoch;
@@ -1645,6 +1695,7 @@ handle('wipe:container', async (e, { container }) => {
   const partition = ws.partitions.get(container);
   sessionEpoch++;
   try {
+    const targetProfile = ws.profile ? null : activeProfileUuid;
     for (const state of windows.values()) {
       for (const [id,view] of state.tabViews) {
         if (view.__ramPartition === partition) destroyTabView(state,id);
@@ -1653,7 +1704,7 @@ handle('wipe:container', async (e, { container }) => {
     }
     alerts.clear();
     sendGlobalProfileWindows('private-alert:event',{clear:true});
-    await clearPartition(partition);
+    await Promise.all([clearPartition(partition),clearSavedWindows(targetProfile,container)]);
     // destroyTabView revoked the selected container's grants.
     return { ok: true, container };
   } catch (err) {
@@ -1710,6 +1761,7 @@ handle('storage:remember', async (e, enabled) => {
       if (!state.profile) for (const id of state.tabViews.keys()) destroyTabView(state,id);
     }
     await Promise.all([clearActiveSnapshot(), ...[...PARTITIONS.values()].map(clearPartition)]);
+    orion.clear(profileManager.profileDir(uuid));
     const updates = {rememberSignIns:enabled, savedWipeMs:0, savedWipeOnQuit:false};
     const prefs = activeProfileKey ? await profileManager.readPrefs(uuid,activeProfileKey) : {};
     await profileManager.updateProfile(uuid, updates);
@@ -1991,6 +2043,7 @@ handleAuth('pin:set', async (e, { uuid, pin, current }) => {
   // startup tab restore keeps working. rekey() clears the snapshot if the
   // old blob can't be decrypted, so a stale undecryptable file never lingers.
   if (oldKey) {
+    orion.rekey(dir,oldKey,newKey);
     try { await createSnapshotManager(dir, oldKey).rekey(oldKey, newKey); } catch {}
   }
 

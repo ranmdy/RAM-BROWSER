@@ -1,0 +1,25 @@
+#s-orion [hidden] {display:none}
+#s-orion p:not(.settings-subheading), #orionStatus, .orion-site small {
+  font-size:13px; line-height:1.5; color:var(--text-2);
+}
+#s-orion .s-group > p,#s-orion details {margin:14px 0}
+#s-orion .s-row {flex-wrap:wrap;gap:10px}
+#s-orion .s-row-label,#orionPolicy {min-width:160px; flex:1; overflow-wrap:anywhere}
+#s-orion summary {cursor:pointer;font-size:13px;color:var(--accent);font-weight:550}
+#s-orion .s-row label {font-size:13px}
+#s-orion .s-input,#orionLinks {color:var(--text);background:var(--bg);border:1px solid var(--glass-border);border-radius:7px;max-width:100%;padding:8px 10px;user-select:text;font:13px var(--font)}
+#orionLinks {display:block;width:100%;resize:vertical;margin:10px 0}
+#orionRows {max-height:216px;overflow:auto;border-block:1px solid var(--glass-border);margin-top:12px}
+#s-orion .orion-site {display:flex;align-items:center;gap:10px;padding:10px 0;font-size:13px;cursor:pointer;overflow-wrap:anywhere}
+#s-orion .orion-site span {flex:1;min-width:0}
+#s-orion .orion-site small {display:block;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#s-orion input[type=checkbox] {accent-color:var(--accent);width:15px;height:15px;flex-shrink:0}
+#s-orion .orion-site:hover {background:var(--hover)}
+#s-orion button:disabled {opacity:.5;cursor:default}
+#orionStatus:not(:empty) {margin:0 0 16px;padding:12px 14px;background:var(--accent-s);border-radius:8px;overflow-wrap:anywhere}
+#orionStatus[data-error=true] {color:var(--red)}
+#orionSaved > p {margin:16px 0}
+#orionSaved details + details {border-top:1px solid var(--glass-border);padding-top:16px}
+#orionSaved summary {overflow-wrap:anywhere}
+#orionSaved .s-row {padding:10px 0}
+#orionSaved progress {width:100%;height:5px;margin:14px 0 4px;accent-color:var(--accent)}

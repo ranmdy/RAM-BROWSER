@@ -94,9 +94,10 @@ async function saveIndex(index) {
  * @param {string} [opts.pin]             Optional PIN to protect the profile
  * @param {string} [opts.decoyPin]        Optional decoy PIN
  * @param {string} [opts.decoyTargetUuid] UUID to load when decoy PIN is entered
+ * @param {function} [initializeSaved] Synchronously seed a new persistent profile before publishing.
  * @returns {Promise<object>}  Profile descriptor
  */
-async function createProfile(opts = {}) {
+async function createProfile(opts = {}, initializeSaved) {
   const { name, color = '#a78bfa', hidden = false, pin, decoyPin, decoyTargetUuid } = opts;
 
   const uuid = crypto.randomUUID();
@@ -146,11 +147,24 @@ async function createProfile(opts = {}) {
     keySafe
   };
 
+  // Only the main process can supply this callback. Finish a new import
+  // before publishing the profile, leaving the active profile untouched.
+  if (initializeSaved) {
+    try { initializeSaved(profileDir,key); }
+    catch (err) { await fs.rm(profileDir,{recursive:true,force:true}); throw err; }
+    Object.assign(descriptor,{rememberSignIns:true,savedWipeMs:0,savedWipeOnQuit:false});
+  }
   index.profiles.push(descriptor);
   if (!index.activeUuid) {
     index.activeUuid = uuid;
   }
-  await saveIndex(index);
+  try { await saveIndex(index); }
+  catch (error) {
+    index.profiles = index.profiles.filter(p=>p.uuid!==uuid);
+    if (index.activeUuid===uuid) index.activeUuid=null;
+    await fs.rm(profileDir,{recursive:true,force:true});
+    throw error;
+  }
 
   return descriptor;
 }

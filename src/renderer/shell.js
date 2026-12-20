@@ -214,6 +214,7 @@ function initShell() {
   };
   if (!hasBridge) return;
   initAlerts();
+  initOrion();
   function renderUpdates(state) {
     $('.s-version').textContent = 'RAM Browser · ' + state.version;
     $('#autoUpdates').disabled = !state.available;

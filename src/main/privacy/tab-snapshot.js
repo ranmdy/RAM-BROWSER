@@ -49,6 +49,7 @@ class TabSnapshotManager {
         url: t.url || '',
         title: t.title || '',
         pinned: Boolean(t.pinned),
+        ...(t.deferred === true ? {deferred:true} : {}),
         // Accept legacy `containerId` from old snapshots being re-written
         container: t.container || t.containerId || 'default'
       }))

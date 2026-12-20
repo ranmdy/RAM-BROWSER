@@ -542,7 +542,7 @@ function snapshotTabs() {
 function _doSnapshotTabs() {
   if (!hasBridge || lockScreenMode) return;
   const remember = loadSettings().restoreTabs !== false;
-  const tabArr = [...tabs.values()].filter((t) => !t.excludeFromRestore && remember).map((t) => ({ url: t.url || '', title: t.title || 'New Tab', container: t.container || 'default' }));
+  const tabArr = [...tabs.values()].filter((t) => !t.excludeFromRestore && remember).map((t) => ({ url: t.url || '', title: t.title || 'New Tab', container: t.container || 'default', deferred:!!t.deferred }));
   const activeIdx = Math.max(0, [...tabs.values()].filter(t=>!t.excludeFromRestore).findIndex((t) => t.id === activeTabId));
   window.phantom.tabs.snapshot(tabArr, activeIdx);
 }
@@ -557,7 +557,7 @@ async function restoreTabs() {
     for (const tab of tabs.values()) { tab.el?.remove(); }
     tabs.clear(); activeTabId = null;
     $('#webviewLayer').replaceChildren();
-    snap.tabs.forEach((t, i) => createTab({ title: t.title || 'Tab', url: t.url || '', container: t.container || 'default', active: i === (snap.activeIndex ?? 0) }));
+    snap.tabs.forEach((t, i) => createTab({ title: t.title || 'Tab', url: t.url || '', container: t.container || 'default', deferred:!!t.deferred, active: i === (snap.activeIndex ?? 0) }));
   } catch {}
 }
 
@@ -663,7 +663,7 @@ $('#ctxForgetOnWipe').addEventListener('click', () => {
 $('#ctxCloseTab').addEventListener('click', () => { if (_ctxTabId) closeTab(_ctxTabId); hideTabContextMenu(); });
 
 // ── Tab lifecycle ─────────────────────────────────────────────────────────────
-function createTab({ title = 'New Tab', url = '', container = 'default', active = true, useHome = true } = {}) {
+function createTab({ title = 'New Tab', url = '', container = 'default', active = true, useHome = true, deferred = false } = {}) {
   const id = `tab-${++tabSeq}`;
   const el = document.createElement('div');
   // Apply start page setting for new empty tabs
@@ -671,7 +671,7 @@ function createTab({ title = 'New Tab', url = '', container = 'default', active 
     const s = loadSettings();
     if (s.startPage === 'custom' && s.customUrl) url = s.customUrl;
   }
-  const tab = { id, title, url, container, el, webview: null, color: 'var(--accent)' };
+  const tab = { id, title, url, container, deferred, el, webview: null, color: 'var(--accent)' };
   tabs.set(id, tab);
 
   el.addEventListener('click', (e) => {
@@ -684,7 +684,7 @@ function createTab({ title = 'New Tab', url = '', container = 'default', active 
   $('#tabBar').insertBefore(el, $('.tab-bar-end'));
   renderTab(tab);
   if (active) activateTab(id);
-  if (url) navigateTab(tab, url, active);
+  if (url && !deferred) navigateTab(tab, url, active);
   snapshotTabs();
   return tab;
 }
@@ -699,6 +699,7 @@ function navigateTab(tab, rawUrl, activate = true) {
   const url = normalizeAddress(rawUrl);
   if (!url) return;
   if (!hasBridge) { showToast('Run npm start to browse inside Ram Browser.'); return; }
+  tab.deferred = false;
   tab.failed = false; tab.url = url; tab.title = titleFromUrl(url); tab.loading = true;
   renderTab(tab);
   phantom.tabViews.navigate(tab.id, url, partitionByContainer[tab.container] || partitionByContainer.default);
@@ -715,6 +716,7 @@ function activateTab(id) {
   activeTabId = id;
   const tab = activeTab();
   if (!tab) return;
+  if (tab.deferred && tab.url) navigateTab(tab,tab.url,false);
   for (const item of tabs.values()) item.el.classList.toggle('active', item.id === id);
   const browsing = Boolean(tab.url);
   $('#urlInput').value = tab.url || '';

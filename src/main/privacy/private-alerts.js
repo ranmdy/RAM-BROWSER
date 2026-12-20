@@ -10,14 +10,6 @@ function isDiscord(url) {
   catch { return false; }
 }
 
-// Use the count at the start of a Discord tab title. A channel name or
-// username containing a number later in the title is not an unread badge.
-function unreadCount(title) {
-  const badge = /^\s*\((\d{1,6})\+?\)\s*Discord\b/i.exec(title);
-  if (badge) return Number(badge[1]);
-  return /^\s*Discord\b/i.test(title) ? 0 : null;
-}
-
 function previewText(value, size) {
   if (typeof value !== 'string') return '';
   const text = value.slice(0,size*2).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ')
@@ -33,39 +25,6 @@ function discordDetails(payload,title) {
   const total = badge && parseInt(badge[1],10)>0 ? badge[1]+' unread' : '';
   if (!sender && !preview && !total) return null;
   return {heading:sender || (preview ? 'Discord' : total), detail:preview || (sender ? total : ''), total};
-}
-
-// Track only the unread total and short-lived timestamps per document.
-// Match a title change and a page notification in either order, one to one.
-function createDiscordTracker(now = Date.now) {
-  let previous = null;
-  let unmatched = [];
-  function accept(source) {
-    const time = now();
-    unmatched = unmatched.filter(entry => time - entry.time < 2000);
-    const paired = unmatched.findIndex(entry => entry.source !== source);
-    if (paired !== -1) {
-      unmatched.splice(paired, 1);
-      return false;
-    }
-    unmatched.push({source,time});
-    if (unmatched.length > 20) unmatched.shift();
-    return true;
-  }
-  return {
-    baseline(title) { previous = unreadCount(title); unmatched = []; },
-    titleChanged(title) {
-      const count = unreadCount(title);
-      if (count === null) return false;
-      // An acknowledged badge cannot describe a future message. Without
-      // this reset, reading a DM could swallow the next sender preview.
-      if (previous !== null && count < previous) unmatched = [];
-      const increased = previous !== null && count > previous;
-      previous = count;
-      return increased && accept('title');
-    },
-    pageAlert() { return accept('page'); }
-  };
 }
 
 function createPrivateAlerts({ Notification, desktop, platform = process.platform, now = Date.now }) {
@@ -84,7 +43,7 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
       used = false;
     }
   }
-  function show({ focus, failed, style, details, test = false }) {
+  function show({ focus, failed, style, details, silent = false, test = false }) {
     const illustrated = desktop?.available(style);
     if (!illustrated && !Notification.isSupported()) return false;
     // Bound native popup spam from a runaway page. No message IDs or content
@@ -96,11 +55,12 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
     let item;
     try {
       const body = test ? 'This is a test notification.' : message;
-      if (illustrated) return desktop.show({style,body,details,focus,failed});
+      if (illustrated) return desktop.show({style,body,details,focus,failed,silent});
+      const appearance = notificationStyle(style,platform);
+      if (silent) delete appearance.sound;
       item = new Notification({
         title:details ? 'Discord' : 'RAM Browser', body:details?.total || body,
-        groupId, silent:false,
-        ...notificationStyle(style,platform)
+        groupId, silent, ...appearance
       });
       if (pending.size >= 50) {
         const oldest = pending.values().next().value;
@@ -122,4 +82,4 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
   return { clear, show };
 }
 
-module.exports = { createPrivateAlerts, createDiscordTracker, isDiscord, discordDetails };
+module.exports = { createPrivateAlerts, isDiscord, discordDetails };

@@ -207,7 +207,7 @@ const notificationQueue = [];
 
 // Only an opted-in main document can signal an alert. Native site and
 // worker permissions remain denied, so previews cannot bypass redaction.
-const { createPrivateAlerts, createDiscordTracker, isDiscord, discordDetails } = require('./privacy/private-alerts');
+const { createPrivateAlerts, isDiscord, discordDetails } = require('./privacy/private-alerts');
 const { artworks, tones, defaultStyle, resolveStyle, notificationStyle } = require('./privacy/alert-styles');
 const { createDesktopAlert } = require('./privacy/desktop-alert');
 const desktop = createDesktopAlert();
@@ -215,7 +215,7 @@ const canIllustrate = process.platform === 'darwin';
 const alerts = createPrivateAlerts({ Notification, desktop });
 const alertTabs = new Map();
 let alertDefault = defaultStyle();
-let alertPrefs = {enabled:false, locked:false, previews:true, illustrated:canIllustrate, ...alertDefault};
+let alertPrefs = {enabled:false, locked:false, previews:true, toneForSilent:true, illustrated:canIllustrate, ...alertDefault};
 let retainedRoute = false;
 
 function alertsAvailable() {
@@ -227,6 +227,7 @@ function alertState(ws) {
   return {
     writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked,
     previews:writable && alertPrefs.previews,
+    toneForSilent:writable && alertPrefs.toneForSilent,
     connected:writable && [...alertTabs.keys()].some(wc=>eligibleDiscordTab(wc) &&
       wc.getURL().startsWith('https://discord.com/channels/')),
     canIllustrate, illustrated:writable && alertPrefs.illustrated,
@@ -250,20 +251,13 @@ function eligibleDiscordTab(wc) {
 function canPreviewAlerts() {
   return alertPrefs.enabled && alertPrefs.previews && !isScreenLocked && !desktop.locked() && alertsAvailable();
 }
-function setPreviewMode(enabled) {
-  for (const [wc,registration] of alertTabs) {
-    if (!wc.isDestroyed()) wc.send('private-alert:mode',enabled);
-    if (!enabled) {
-      clearTimeout(registration.pending);
-      registration.pending = null;
-    }
+function setPreviewMode(previews, enabled = alertPrefs.enabled) {
+  for (const wc of alertTabs.keys()) {
+    if (!wc.isDestroyed()) wc.send('private-alert:mode',{enabled,previews});
   }
 }
 function registerDiscordTab(wc,frame) {
-  if (alertTabs.get(wc)?.frame === frame) return;
-  const tracker = createDiscordTracker();
-  if (wc.getURL().startsWith('https://discord.com/channels/')) tracker.baseline(wc.getTitle());
-  alertTabs.set(wc,{frame,tracker});
+  if (alertTabs.get(wc)?.frame !== frame) alertTabs.set(wc,{frame});
 }
 function enableOpenDiscordTabs() {
   for (const ws of windows.values()) {
@@ -275,10 +269,7 @@ function enableOpenDiscordTabs() {
   }
 }
 function forgetAlertTab(wc) {
-  const registration = alertTabs.get(wc);
-  if (!registration) return;
-  clearTimeout(registration.pending);
-  alertTabs.delete(wc);
+  if (!alertTabs.delete(wc)) return;
   if (retainedRoute && !alertTabs.size) {
     retainedRoute = false;
     if (isScreenLocked) ghost.stop().catch(()=>{});
@@ -286,7 +277,7 @@ function forgetAlertTab(wc) {
 }
 function resetAlerts() {
   alerts.clear();
-  setPreviewMode(false);
+  setPreviewMode(false,false);
   alertTabs.clear();
   retainedRoute = false;
   sendGlobalProfileWindows('private-alert:event',{clear:true});
@@ -305,46 +296,24 @@ ipcMain.on('private-alert:signal', (e,payload) => {
   const tab = discordSignal(e);
   const registration = alertTabs.get(e.sender);
   if (!tab || registration?.frame !== e.senderFrame || (isScreenLocked && !alertPrefs.locked)) return;
-  const fresh = registration.tracker.pageAlert();
-  if (!fresh && !registration.pending) return;
-  clearTimeout(registration.pending);
-  registration.pending = null;
+  // Discord applies server and channel overrides before requesting a notification.
+  // The account-wide unread badge cannot tell us which channel changed.
   showDiscordAlert(tab,e.sender,registration,payload);
 });
-function discordTitleChanged(wc, title) {
-  const registration = alertTabs.get(wc);
-  if (!registration || registration.frame !== wc.mainFrame) return;
-  const tab = eligibleDiscordTab(wc);
-  if (!tab || !wc.getURL().startsWith('https://discord.com/channels/') ||
-      (isScreenLocked && !alertPrefs.locked)) {
-    registration.tracker.baseline('');
-    return;
-  }
-  if (!registration.tracker.titleChanged(title)) return;
-  if (!canPreviewAlerts()) return showDiscordAlert(tab,wc,registration);
-  // Give a matching Discord notification a chance to provide the sender
-  // and message first. Never retain the actual tab title or message here.
-  clearTimeout(registration.pending);
-  const badge = discordDetails(null,title);
-  registration.pending = setTimeout(()=>{
-    registration.pending = null;
-    if (alertTabs.get(wc) !== registration || !eligibleDiscordTab(wc) ||
-        !wc.getURL().startsWith('https://discord.com/channels/') || isScreenLocked) return;
-    if (badge?.total) showDiscordAlert(tab,wc,registration,null,badge);
-  },450);
-}
-function showDiscordAlert(tab, wc, registration, payload, badge) {
+function showDiscordAlert(tab, wc, registration, payload) {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
   const previews = canPreviewAlerts();
-  const details = previews ? (badge || discordDetails(payload,wc.getTitle())) : null;
+  const details = previews ? discordDetails(payload,wc.getTitle()) : null;
   if (previews && !details) return;
   const illustrated = desktop.available(alertPrefs);
   ws.win.webContents.send('private-alert:event',{
     art:alertPrefs.art,desktop:illustrated,details:illustrated ? null : details
   });
   alerts.show({
-    style:alertPrefs, details,
+    // Discord can play its own ping and mark the desktop request silent.
+    // The profile tone applies only after Discord has opted to notify.
+    style:alertPrefs, details, silent:payload?.silent === true && !alertPrefs.toneForSilent,
     focus() {
       if (!valid()) return;
       if (ws.win.isMinimized()) ws.win.restore();
@@ -363,12 +332,14 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   if (!ws || !alertState(ws).writable || typeof value?.enabled !== 'boolean' ||
       typeof value.locked !== 'boolean') throw Error('Unlock a regular profile first.');
   if ((value.owner !== undefined && value.owner !== activeProfileUuid) ||
+      (value.toneForSilent !== undefined && typeof value.toneForSilent !== 'boolean') ||
       (value.previews !== undefined && typeof value.previews !== 'boolean') ||
       (value.illustrated !== undefined && typeof value.illustrated !== 'boolean') ||
       (value.art !== undefined && !artworks.includes(value.art)) ||
       (value.tone !== undefined && !tones.includes(value.tone))) throw Error('Invalid profile or alert style.');
   const prefs = {
     enabled:value.enabled, locked:value.enabled && value.locked,
+    toneForSilent:value.reset === true || (value.toneForSilent ?? alertPrefs.toneForSilent),
     previews:value.reset === true || (value.previews ?? alertPrefs.previews),
     illustrated:canIllustrate && (value.reset === true || (value.illustrated ?? alertPrefs.illustrated)),
     ...(value.reset === true ? alertDefault : resolveStyle(value,alertPrefs))
@@ -722,6 +693,7 @@ async function activateProfile(profile, key) {
   alertPrefs = {
     ...resolveStyle(prefs.privateAlerts,alertDefault),
     previews:prefs.privateAlerts?.previews !== false,
+    toneForSilent:prefs.privateAlerts?.toneForSilent !== false,
     illustrated:canIllustrate && prefs.privateAlerts?.illustrated !== false,
     enabled:prefs.privateAlerts?.enabled === true,
     locked:prefs.privateAlerts?.enabled === true && prefs.privateAlerts.locked === true
@@ -1046,7 +1018,6 @@ function getOrCreateTabView(ws, tabId, partition) {
 
   // Forward navigation events to the owning window's UI renderer
   view.webContents.on('page-title-updated', (_e, title) => {
-    discordTitleChanged(wc, title);
     sendWin('tabview:title-updated', { tabId, title });
   });
 
@@ -2084,9 +2055,6 @@ function lockGlobal(reason) {
   lockEpoch++;
   sessionEpoch++;
   setVaultMode('locked');
-  for (const [wc, registration] of alertTabs) {
-    if (eligibleDiscordTab(wc)) registration.tracker.baseline(wc.getTitle());
-  }
   retainedRoute = alertPrefs.locked && ghost.phase === 'connected' &&
     [...alertTabs.keys()].some(wc => eligibleDiscordTab(wc));
   if (!retainedRoute) ghost.stop().catch(()=>{});

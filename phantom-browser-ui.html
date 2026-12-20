@@ -594,12 +594,17 @@
           <p id="discordStatus" role="status"></p>
           <div class="s-row">
             <div class="s-row-label"><strong>Play a sound and show an alert</strong>
-              <span>Keep Discord open outside Finance. Enable desktop notifications in Discord to receive details.</span></div>
+              <span>Enable desktop notifications in Discord and keep its tab open outside Finance. Choose All Messages, Only @mentions or Mute in Discord for each server or channel.</span></div>
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordAlerts" disabled><span class="s-toggle-track"></span></label>
           </div>
           <div class="s-row">
+            <div class="s-row-label"><strong id="toneForSilentLabel">Play my tone for silent banners</strong>
+              <span>Discord can play its own ping and send a silent banner. Turn this off to keep those banners quiet. Muted activity that sends no banner stays quiet either way.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="toneForSilent" aria-labelledby="toneForSilentLabel" disabled><span class="s-toggle-track"></span></label>
+          </div>
+          <div class="s-row">
             <div class="s-row-label"><strong>Show previews while unlocked</strong>
-              <span>Show the sender and message in RAM’s pop-up. If only the unread count changes, show Discord and the count. Anyone nearby can see these details.</span></div>
+              <span>Show the sender, channel and message when Discord includes them. Anyone nearby can see these details. Unread badges alone stay quiet.</span></div>
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="previewAlerts" disabled><span class="s-toggle-track"></span></label>
           </div>
           <div class="s-row">

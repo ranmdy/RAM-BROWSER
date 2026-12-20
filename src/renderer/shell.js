@@ -56,6 +56,8 @@ function renderAlertSettings(state) {
   $('#illustratedAlerts').checked = state.illustrated;
   $('#illustratedAlerts').disabled = !state.writable;
   $('#discordAlerts').checked = state.enabled;
+  $('#toneForSilent').checked = state.toneForSilent;
+  $('#toneForSilent').disabled = !state.writable || !state.enabled;
   $('#previewAlerts').checked = state.previews;
   $('#previewAlerts').disabled = !state.writable || !state.enabled;
   const bell = $('#discordBell');
@@ -87,12 +89,14 @@ function initAlerts() {
     const owner = alertOwner;
     const illustrated = $('#illustratedAlerts').checked;
     const previews = $('#previewAlerts').checked;
+    const toneForSilent = $('#toneForSilent').checked;
+    $('#toneForSilent').disabled = true;
     $('#previewAlerts').disabled = true;
     $('#illustratedAlerts').disabled = true;
     $('#artPicker').disabled = $('#alertTone').disabled = $('#testPrivateAlert').disabled =
       $('#discordAlerts').disabled = $('#discordLocked').disabled = true;
     try {
-      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner,illustrated,previews});
+      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner,illustrated,previews,toneForSilent});
       if (owner !== alertOwner) return;
       renderAlertSettings(state);
       feedback.textContent = 'Saved for this profile.';
@@ -102,6 +106,7 @@ function initAlerts() {
   $('#artPicker').onchange = change;
   $('#alertTone').onchange = change;
   $('#discordAlerts').onchange = change;
+  $('#toneForSilent').onchange = change;
   $('#previewAlerts').onchange = change;
   $('#discordBell').onclick = ()=>{
     openSettings();

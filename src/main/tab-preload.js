@@ -7,42 +7,80 @@ const { webFrame, ipcRenderer, contextBridge } = require('electron');
 // worker permissions stay denied, including when previews are on.
 if (process.isMainFrame && location.origin === 'https://discord.com') {
   let installed = false;
+  let enabled = false;
   let previews = false;
-  ipcRenderer.on('private-alert:mode',(_event,enabled)=>{ previews = enabled; });
+  const eventName = 'ram-alert-' + crypto.randomUUID();
+  function updateMode(mode) {
+    previews = mode.previews;
+    if (enabled === mode.enabled) return;
+    enabled = mode.enabled;
+    if (installed) window.dispatchEvent(new CustomEvent(eventName+'-enabled',{detail:enabled}));
+  }
+  ipcRenderer.on('private-alert:mode',(_event,mode)=>updateMode(mode));
   ipcRenderer.on('private-alert:enable',install);
   install();
 
   function install() {
     const mode = ipcRenderer.sendSync('private-alert:allowed');
     if (!mode) return;
-    previews = mode.previews;
+    updateMode({enabled:true,previews:mode.previews});
     if (installed) return;
     installed = true;
-    window.addEventListener('ram-private-alert', event => {
-      const data = previews && event.detail;
-      ipcRenderer.send('private-alert:signal',data ? {
-        title:typeof data.title === 'string' ? data.title.slice(0,160) : '',
-        body:typeof data.body === 'string' ? data.body.slice(0,360) : ''
-      } : null);
+    window.addEventListener(eventName, event => {
+      if (!enabled) return;
+      const data = event.detail;
+      const payload = {silent:data?.silent === true};
+      if (previews) {
+        payload.title = typeof data?.title === 'string' ? data.title.slice(0,160) : '';
+        payload.body = typeof data?.body === 'string' ? data.body.slice(0,360) : '';
+      }
+      ipcRenderer.send('private-alert:signal',payload);
     });
     contextBridge.executeInMainWorld({
-      func: () => {
-        const signal = (title,options) => window.dispatchEvent(new CustomEvent('ram-private-alert',{
-          detail:{title,body:options?.body}
-        }));
+      args:[eventName],
+      func: name => {
+        let allowed = true;
+        let status;
+        const permission = () => allowed ? 'granted' : 'denied';
+        window.addEventListener(name+'-enabled',event=>{
+          allowed = event.detail === true;
+          status?.dispatchEvent(new Event('change'));
+        });
+        // Keep both page permission checks consistent without granting the
+        // session native notification access or modifying other permissions.
+        const permissions = navigator.permissions;
+        if (permissions) {
+          const query = permissions.query.bind(permissions);
+          permissions.query = async descriptor => {
+            if (descriptor?.name !== 'notifications') return query(descriptor);
+            if (!status) {
+              const native = await query(descriptor);
+              status ??= Object.defineProperty(native,'state',{get:permission});
+            }
+            return status;
+          };
+        }
+        function signal(title,options) {
+          if (!allowed) return false;
+          window.dispatchEvent(new CustomEvent(name,{
+            detail:{title,body:options?.body,silent:options?.silent === true}
+          }));
+          return true;
+        }
         class PrivateNotification extends EventTarget {
-          static get permission() { return 'granted'; }
+          static get permission() { return permission(); }
           static async requestPermission(callback) {
-            if (typeof callback === 'function') callback('granted');
-            return 'granted';
+            if (typeof callback === 'function') callback(permission());
+            return permission();
           }
           constructor(title,options) {
             super();
-            signal(title,options);
+            const shown = signal(title,options);
             queueMicrotask(() => {
-              const e = new Event('show');
+              const e = new Event(shown ? 'show' : 'error');
               this.dispatchEvent(e);
-              this.onshow?.(e);
+              if (shown) this.onshow?.(e);
+              else this.onerror?.(e);
             });
           }
           close() {
@@ -53,7 +91,9 @@ if (process.isMainFrame && location.origin === 'https://discord.com') {
         }
         Object.defineProperty(window, 'Notification', { configurable:true, value:PrivateNotification });
         if (window.ServiceWorkerRegistration) {
-          ServiceWorkerRegistration.prototype.showNotification = async (title,options) => { signal(title,options); };
+          ServiceWorkerRegistration.prototype.showNotification = async (title,options) => {
+            if (!signal(title,options)) throw new DOMException('Notifications disabled','NotAllowedError');
+          };
         }
       }
     });

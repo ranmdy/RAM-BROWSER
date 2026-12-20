@@ -117,7 +117,7 @@ test('private alerts deny other origins and honor revocation and profile isolati
   expect(await signal(id)).toBe('granted');
   await expect.poll(delivered).toHaveLength(1);
   await page.evaluate(()=>phantom.privateAlerts.set({enabled:false,locked:false}));
-  await signal(id);
+  expect(await signal(id)).toBe('denied');
   await page.evaluate(async()=>{
     await phantom.privateAlerts.set({enabled:true,locked:false});
     const other=await phantom.profiles.create({name:'Other'});
@@ -180,7 +180,7 @@ test('locked alerts are off until selected, and enabling them does not authorize
   await expect.poll(delivered).toHaveLength(1);
 });
 
-test('a Discord badge increase behind the PIN triggers one generic alert even with a page signal',async()=>{
+test('PIN lock ignores badge changes and redacts every actual page request',async()=>{
   await fixture();
   await page.evaluate(async()=>{
     const {uuid}=await phantom.profiles.active();
@@ -196,6 +196,9 @@ test('a Discord badge increase behind the PIN triggers one generic alert even wi
   await expect(page.locator('#pinOverlay')).toBeVisible();
   expect(await delivered()).toHaveLength(0);
   await title('(4) Discord | Private sender');
+  await page.waitForTimeout(550);
+  expect(await delivered()).toHaveLength(0);
+  await signal(id);
   await expect(page.locator('#lockedAlert')).toBeVisible();
   await expect.poll(delivered).toHaveLength(1);
   await signal(id);
@@ -215,6 +218,14 @@ test('artwork and tone can be mixed, survive restart and stay in the selected pr
   await page.check('#artOptions input[value=bloom]');
   await expect(page.locator('#alertPreview')).toHaveAttribute('data-art','bloom');
   await page.selectOption('#alertTone','nova');
+  await expect(page.locator('#discordAlerts')).toBeEnabled();
+  await expect(page.locator('#toneForSilent')).toBeDisabled();
+  await expect(page.locator('#toneForSilent')).toBeChecked();
+  await page.click('#discordAlerts + span');
+  await expect(page.locator('#toneForSilent')).toBeEnabled();
+  await page.click('#toneForSilent + span');
+  await expect(page.locator('#toneForSilent')).toBeEnabled();
+  await expect(page.locator('#toneForSilent')).not.toBeChecked();
   await page.click('#testPrivateAlert');
   const [sample] = await delivered();
   if (process.platform === 'darwin') expect(sample.sound).toBe('RamNova.wav');
@@ -224,7 +235,7 @@ test('artwork and tone can be mixed, survive restart and stay in the selected pr
     await phantom.profiles.switch(other.uuid);
     return phantom.privateAlerts.get();
   });
-  expect(other).toMatchObject({art:'tide',tone:'ripple',enabled:false});
+  expect(other).toMatchObject({art:'tide',tone:'ripple',enabled:false,toneForSilent:true});
   const rejected = await page.evaluate(async owner=>{
     try { await phantom.privateAlerts.set({owner,enabled:true,locked:true,art:'dunes',tone:'signal'}); }
     catch { return true; }
@@ -238,7 +249,7 @@ test('artwork and tone can be mixed, survive restart and stay in the selected pr
   await app.close();
   app=null;
   await launch();
-  expect(await page.evaluate(()=>phantom.privateAlerts.get())).toMatchObject({art:'bloom',tone:'nova',enabled:true});
+  expect(await page.evaluate(()=>phantom.privateAlerts.get())).toMatchObject({art:'bloom',tone:'nova',enabled:true,toneForSilent:false});
   await fixture();
   const id = await visit();
   await signal(id);
@@ -261,7 +272,7 @@ test('artwork and tone can be mixed, survive restart and stay in the selected pr
 
 test('only built-in assets can be used, and each is present in the app',async()=>{
   const state = await page.evaluate(()=>phantom.privateAlerts.get());
-  for(const invalid of [{art:'../../bad'},{tone:'custom.wav'},{tone:['nova']}]) {
+  for(const invalid of [{art:'../../bad'},{tone:'custom.wav'},{tone:['nova']},{toneForSilent:'yes'}]) {
     expect(await page.evaluate(async value=>{
       try { await phantom.privateAlerts.set({enabled:false,locked:false,...value}); }
       catch { return true; }
@@ -343,7 +354,7 @@ test('Mac screen lock falls back to Notification Center and unlock restores the 
   await app.evaluate(({powerMonitor})=>powerMonitor.emit('lock-screen'));
   await page.evaluate(()=>phantom.privateAlerts.test());
   await expect.poll(delivered).toHaveLength(1);
-  expect(app.windows()).toHaveLength(1);
+  expect(app.windows().filter(win=>win.url().endsWith('/alert.html'))).toHaveLength(0);
   await app.evaluate(({powerMonitor})=>powerMonitor.emit('unlock-screen'));
   const next=app.waitForEvent('window',{timeout:5000});
   await page.evaluate(()=>phantom.privateAlerts.test());
@@ -376,9 +387,12 @@ test('enabling on an open Friends tab shows a count and a detailed alert, then c
   await expect(page.locator('#discordLocked')).toBeEnabled();
   await page.click('#settingsBack');
   await expect(page.locator('#discordBell')).toHaveText('Alerts on');
-  const opening = app.waitForEvent('window',{timeout:5000});
   await titleOfDiscord(id,'(4) Discord | Friends');
-  await titleOfDiscord(id,'Discord | Friends');
+  await page.waitForTimeout(650);
+  expect(app.windows().filter(win=>win.url().endsWith('/alert.html'))).toHaveLength(0);
+  const opening = app.waitForEvent('window',{timeout:5000});
+  await app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(
+    "void new Notification('')"),id);
   const card=await opening;
   await expect(card.locator('#source')).toHaveText('Discord');
   await expect(card.locator('#body')).toHaveText('4 unread');
@@ -425,4 +439,90 @@ test('unlocked page notifications take precedence, native history and disabled p
   await signal(id);
   await expect(page.locator('#privateBanner')).toHaveText(/You have a new notification/);
   await expect(page.locator('#privateBanner')).not.toContainText(/Private sender|Sensitive content/);
+});
+
+test('Discord permissions follow opt-in, revocation and re-enabling on a live document',async()=>{
+  await fixture();
+  const id=await visit();
+  const check=()=>app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(`
+    (async()=>{
+      const status=await navigator.permissions.query({name:'notifications'});
+      const camera=await navigator.permissions.query({name:'camera'});
+      return [Notification.permission,status.state,status instanceof PermissionStatus,camera.state];
+    })()`),id);
+  const initial=await check();
+  expect(initial[0]).not.toBe('granted');
+  for (const enabled of [true,false,true]) {
+    await page.evaluate(enabled=>phantom.privateAlerts.set({enabled,locked:false}),enabled);
+    const state=enabled?'granted':'denied';
+    await expect.poll(check).toEqual([state,state,true,initial[3]]);
+  }
+  expect(await delivered()).toHaveLength(0);
+});
+
+test('server notifications preserve channel context and silence across both page APIs',async()=>{
+  await fixture();
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:false,toneForSilent:false}));
+  const id=await visit();
+  await titleOfDiscord(id,'(80) Discord | #muted');
+  await page.waitForTimeout(600);
+  expect(await delivered()).toHaveLength(0);
+  await app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(
+    "ServiceWorkerRegistration.prototype.showNotification('Alex (#team, Guild)',{body:'Hello',silent:true})"),id);
+  await expect(page.locator('#privateBanner')).toContainText('Alex (#team, Guild)');
+  await expect.poll(delivered).toHaveLength(1);
+  expect((await delivered())[0].silent).toBe(true);
+  await titleOfDiscord(id,'(81) Discord | #muted');
+  await signal(id);
+  await signal(id);
+  await page.waitForTimeout(600);
+  expect((await delivered()).map(item=>item.silent)).toEqual([true,false,false]);
+});
+
+test('a silent illustrated notification is visible without starting audio',async()=>{
+  test.skip(process.platform!=='darwin','Mac desktop card');
+  await fixture();
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:false,toneForSilent:false,illustrated:true}));
+  const id=await visit();
+  const opening=app.waitForEvent('window',{timeout:5000});
+  await app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(
+    "void new Notification('Alex (#team)',{body:'Quiet',silent:true})"),id);
+  const card=await opening;
+  await expect(card.locator('#detail')).toHaveText('Quiet');
+  await card.waitForTimeout(500);
+  expect(await card.evaluate(()=>document.querySelector('audio').currentTime)).toBe(0);
+  await signal(id);
+  await expect.poll(()=>card.evaluate(()=>document.querySelector('audio').currentTime)).toBeGreaterThan(0);
+});
+
+test('Discord’s silent server banner plays the chosen tone by default, including behind the PIN',async()=>{
+  test.skip(process.platform!=='darwin','Mac desktop card');
+  await fixture();
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.set(uuid,'4502');
+    await phantom.privateAlerts.set({enabled:true,locked:true,illustrated:true,tone:'nova'});
+  });
+  const id=await visit();
+  for (const locked of [false,true]) {
+    if (locked) {
+      await page.evaluate(()=>phantom.security.lock());
+      await expect(page.locator('#pinOverlay')).toBeVisible();
+    }
+    await titleOfDiscord(id,locked?'(7) Discord | #muted':'(6) Discord | #elsewhere');
+    await page.waitForTimeout(550);
+    expect(app.windows().filter(win=>win.url().endsWith('/alert.html'))).toHaveLength(0);
+    const opening=app.waitForEvent('window',{timeout:5000});
+    await app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(
+      "void new Notification('Alex (#team, Guild)',{body:'Hello',silent:true})"),id);
+    const card=await opening;
+    await expect(card.locator('#body')).toHaveText(locked?'You have a new notification.':'Alex (#team, Guild)');
+    if (locked) await expect(card.locator('body')).not.toContainText(/Alex|Guild|Hello/);
+    else await expect(card.locator('#detail')).toHaveText('Hello');
+    await expect.poll(()=>card.evaluate(()=>document.querySelector('audio').ended),{timeout:6000}).toBe(true);
+    expect(await card.evaluate(()=>document.querySelector('audio').currentSrc)).toMatch(/RamNova\.wav$/);
+    await card.click('#dismiss');
+    await expect.poll(()=>card.isClosed()).toBe(true);
+  }
+  expect(await delivered()).toHaveLength(0);
 });

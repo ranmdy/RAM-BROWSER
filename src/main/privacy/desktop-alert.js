@@ -30,10 +30,10 @@ function createDesktopAlert() {
   function available(style) {
     return process.platform === 'darwin' && style?.illustrated && !locked();
   }
-  function show({style, body, details, focus, failed}) {
+  function show({style, body, details, focus, failed, silent = false}) {
     // Coalesce bursts without cutting off the first chime. A click
     // still targets the most recent matching tab.
-    if (active && repeat?.({style,body,details,focus,failed})) return true;
+    if (active && repeat?.({style,body,details,focus,failed,silent})) return true;
     clear();
     const {workArea} = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const width = Math.min(420, workArea.width-24);
@@ -54,11 +54,13 @@ function createDesktopAlert() {
     const wc = win.webContents;
     function play() {
       clearTimeout(timer);
-      wc.send('card:play');
+      if (!silent) wc.send('card:play');
       timer = setTimeout(clear,7500);
     }
     repeat = next => {
       if (style.art !== next.style.art || style.tone !== next.style.tone || body !== next.body) return false;
+      // If still loading, keep one chime for any audible request in the burst.
+      silent = win.isVisible() ? next.silent : silent && next.silent;
       details = next.details;
       if (win.isVisible()) wc.send('card:details',details);
       focus = next.focus;

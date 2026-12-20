@@ -1,35 +1,37 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createDiscordTracker } = require('../src/main/privacy/private-alerts');
+const { createPrivateAlerts, discordDetails } = require('../src/main/privacy/private-alerts');
+const { EventEmitter } = require('node:events');
 
-test('Discord badges ignore existing unread items, renamed channels, decreases and invalid counts',()=>{
-  const tracker = createDiscordTracker();
-  assert.equal(tracker.titleChanged('(7) Discord | Friends'),false);
-  assert.equal(tracker.titleChanged('(7) Discord | (89) different channel'),false);
-  assert.equal(tracker.titleChanged('(99) Fake'),false);
-  assert.equal(tracker.titleChanged('(6) Discord | Friends'),false);
-  assert.equal(tracker.titleChanged('(7) Discord | Friends'),true);
-  assert.equal(tracker.titleChanged('Discord | (33) channel'),false);
-  assert.equal(tracker.titleChanged('(1) Discord | Friends'),true);
+test('silent Discord requests never specify a native sound, including redacted alerts',()=>{
+  const items = [];
+  class Notification extends EventEmitter {
+    static isSupported() { return true; }
+    constructor(options) { super(); items.push(options); }
+    show() {}
+  }
+  const alerts = createPrivateAlerts({Notification,platform:'darwin'});
+  alerts.show({silent:true});
+  alerts.show({silent:true,details:discordDetails({title:'Sender',body:'Private text'},'Discord')});
+  alerts.show({style:{tone:'nova'}});
+  for (const item of items.slice(0,2)) {
+    assert.equal(item.silent,true);
+    assert.equal('sound' in item,false);
+    assert.equal(item.body,'You have a new notification.');
+  }
+  assert.equal(items[2].silent,false);
+  assert.equal(items[2].sound,'RamNova.wav');
 });
 
-test('pair title and notification API events one to one within two seconds in either order',()=>{
-  let time=0;
-  const tracker = createDiscordTracker(()=>time);
-  tracker.baseline('Discord | Friends');
-  assert.equal(tracker.pageAlert(),true);
-  assert.equal(tracker.titleChanged('(1) Discord'),false);
-  assert.equal(tracker.titleChanged('(2) Discord'),true);
-  assert.equal(tracker.pageAlert(),false);
-  assert.equal(tracker.pageAlert(),true);
-  time+=2100;
-  assert.equal(tracker.titleChanged('(3) Discord'),true);
-  assert.equal(tracker.titleChanged('(4) Discord'),true);
+test('server and channel context comes from Discord’s notification, never the active tab',()=>{
+  const request = {title:'Alex (#lobby, Guild)',body:'Hello'};
+  assert.deepEqual(discordDetails(request,'Discord | #elsewhere'),{
+    heading:request.title,detail:'Hello',total:''
+  });
 });
 
 test('unlocked cards honor capped counts and never infer the sender from a channel title',()=>{
-  const {discordDetails} = require('../src/main/privacy/private-alerts');
   assert.deepEqual(discordDetails(null,'(99+) Discord | Unrelated channel'),{
     heading:'99+ unread',detail:'',total:'99+ unread'
   });
@@ -39,14 +41,4 @@ test('unlocked cards honor capped counts and never infer the sender from a chann
   assert.equal(preview.heading,'Alex H');
   assert.equal(preview.detail.length,180);
   assert.ok(preview.detail.endsWith('…'));
-});
-
-test('clearing a badge does not swallow the next sender preview in a burst',()=>{
-  const tracker = createDiscordTracker();
-  tracker.baseline('Discord | Friends');
-  assert.equal(tracker.titleChanged('(4) Discord | Friends'),true);
-  assert.equal(tracker.titleChanged('Discord | Friends'),false);
-  assert.equal(tracker.titleChanged('(5) Discord | Friends'),true);
-  assert.equal(tracker.pageAlert(),false);
-  assert.equal(tracker.pageAlert(),true);
 });

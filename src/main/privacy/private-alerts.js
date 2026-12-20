@@ -36,7 +36,7 @@ function createPrivateAlerts({ Notification, platform = process.platform, now = 
       item = new Notification({
         title:'RAM Browser', body: test ? 'This is a test notification.' : message,
         groupId, silent:false,
-        ...(platform === 'darwin' ? {sound:'Hero'} : {})
+        ...(platform === 'darwin' ? {sound:'RamAlert.wav'} : {})
       });
       if (pending.size >= 50) {
         const oldest = pending.values().next().value;

@@ -82,7 +82,17 @@ test('Discord alert is generic and audible while locked, and Panic removes it',a
   expect(notice.title).toBe('RAM Browser');
   expect(notice.body).toBe('You have a new notification.');
   expect(notice.silent).toBe(false);
-  if (process.platform==='darwin') expect(notice.sound).toBe('Hero');
+  if (process.platform==='darwin') {
+    expect(notice.sound).toBe('RamAlert.wav');
+    const source = path.resolve(__dirname,'../../build',notice.sound);
+    const asset = fs.readFileSync(source);
+    expect(asset.toString('ascii',8,12)).toBe('WAVE');
+    expect(asset.readUInt32LE(40) / asset.readUInt32LE(28)).toBe(3);
+    if (process.env.RAM_TEST_EXE) {
+      const resources = await app.evaluate(() => process.resourcesPath);
+      expect(fs.readFileSync(path.join(resources,notice.sound)).equals(asset)).toBe(true);
+    }
+  }
   await app.evaluate(({BrowserWindow})=>{
     globalThis.delivered[1].emit('click');
     BrowserWindow.getAllWindows()[0].webContents.send('download:done',{state:'completed',filename:'sensitive.pdf'});

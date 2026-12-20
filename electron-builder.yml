@@ -24,6 +24,9 @@ directories:
 
 # ── macOS ─────────────────────────────────────────────────────────────────────
 mac:
+  extraResources:
+    - from: build/RamAlert.wav
+      to: RamAlert.wav
   target:
     - target: dmg
       arch: [x64, arm64]

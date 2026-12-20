@@ -41,7 +41,7 @@ function initAlerts() {
   $('#discordAlerts').onchange = change;
   $('#discordLocked').onchange = change;
   $('#testPrivateAlert').onclick = async () => {
-    feedback.textContent = 'Test requested. Check your Mac for a banner and the Hero chime.';
+    feedback.textContent = 'Test requested. Check your Mac for a banner and the three-second chime.';
     if (!await phantom.privateAlerts.test()) feedback.textContent = failed;
   };
   phantom.privateAlerts.onChange(renderAlertSettings);

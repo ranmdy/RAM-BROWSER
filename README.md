@@ -62,7 +62,7 @@ The setup script pins Chrome for Testing 159.0.8154.112 and CyberGhost 10.0.0. T
 ## Private Discord alerts
 
 1. In **Settings → Notifications** enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.
-2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. Check Focus and alert volume if the banner or Hero chime is missing.
+2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. Check Focus and alert volume if the banner or three-second chime is missing.
 3. Open or reload [Discord](https://discord.com/app) in a regular tab outside Finance, enable desktop notifications in [Discord settings](https://support.discord.com/hc/en-us/articles/215253258-Notifications-Settings-101) and keep the tab open.
 
 RAM shows “You have a new notification.” even when unlocked. The page sends a signal without the sender, message, icon or server. Clicking a locked alert brings up RAM’s PIN screen. With locked alerts enabled, an eligible Discord tab can keep the shared CyberGhost connection running for all RAM tabs during a lock. Panic and full wipes close the tabs and stop that connection.

@@ -46,6 +46,9 @@ function renderAlertSettings(state) {
   tone.value = state.tone;
   for (const radio of options.querySelectorAll('input')) radio.checked = radio.value === state.art;
   paintAlert($('#alertPreview'),state.art);
+  $('#desktopStyleRow').hidden = !state.canIllustrate;
+  $('#illustratedAlerts').checked = state.illustrated;
+  $('#illustratedAlerts').disabled = !state.writable;
   $('#discordAlerts').checked = state.enabled;
   $('#discordLocked').checked = state.locked;
   $('#artPicker').disabled = tone.disabled = $('#discordAlerts').disabled = $('#testPrivateAlert').disabled = !state.writable;
@@ -65,16 +68,19 @@ function initAlerts() {
     const art = $('#artOptions input:checked').value;
     const tone = $('#alertTone').value;
     const owner = alertOwner;
+    const illustrated = $('#illustratedAlerts').checked;
+    $('#illustratedAlerts').disabled = true;
     $('#artPicker').disabled = $('#alertTone').disabled = $('#testPrivateAlert').disabled =
       $('#discordAlerts').disabled = $('#discordLocked').disabled = true;
     try {
-      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner});
+      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner,illustrated});
       if (owner !== alertOwner) return;
       renderAlertSettings(state);
       feedback.textContent = event.target.id === 'discordAlerts' && state.enabled ?
         'Reload any open Discord tabs to start receiving alerts.' : 'Saved for this profile.';
     } catch { await refreshAlerts(); feedback.textContent = 'Could not save alerts. Unlock a regular profile first.'; }
   };
+  $('#illustratedAlerts').onchange = change;
   $('#artPicker').onchange = change;
   $('#alertTone').onchange = change;
   $('#discordAlerts').onchange = change;
@@ -105,7 +111,7 @@ function initAlerts() {
     if (lockScreenMode) {
       paintAlert($('#lockedAlert'),event.art);
       $('#lockedAlert').hidden = false;
-    } else if (!$('#pinOverlay').classList.contains('show')) showBanner(event.art);
+    } else if (!event.desktop && !$('#pinOverlay').classList.contains('show')) showBanner(event.art);
   });
   phantom.privateAlerts.onClick(id => {
     if (lockScreenMode || !tabs.has(id) || $('#pinOverlay').classList.contains('show')) return;

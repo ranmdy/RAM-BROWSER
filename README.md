@@ -61,7 +61,7 @@ The setup script pins Chrome for Testing 159.0.8154.112 and CyberGhost 10.0.0. T
 
 ## Notification artwork and sound
 
-Open **Settings → Notifications** in the active regular profile. Pick a print, choose a tone, then use **Test alert** to send one native preview even if Discord alerts are off. Each choice saves automatically in the encrypted profile preferences. Switch profiles to customize another. The defaults cycle through six pairs. Signal is the original chime.
+Open **Settings → Notifications** in the active regular profile. Pick a print, choose a tone, then use **Test alert** to preview the selected style even if Discord alerts are off. Each choice saves automatically in the encrypted profile preferences. Switch profiles to customize another. The defaults cycle through six pairs. Signal is the original chime.
 
 | Artwork | Default tone |
 | --- | --- |
@@ -72,14 +72,16 @@ Open **Settings → Notifications** in the active regular profile. Pick a print,
 | Bloom | Petal |
 | Beacon | Harbor |
 
-RAM shows the illustrated alert in its toolbar and on its PIN screen. The packaged Mac app sends a square artwork attachment and a three-second sound to Notification Center. macOS controls thumbnail visibility, layout and volume. People who recognize a profile’s artwork or sound may infer which profile received an alert. Choose the same pair across profiles to keep them indistinguishable.
+On Mac, **Illustrated desktop pop-up** defaults to on. RAM shows one illustrated card for 7.5 seconds in the upper-right corner of the screen with the pointer. It plays the chosen tone at the current output volume. Messages arriving together refresh the card without interrupting the chime. Click to return to RAM or use × to dismiss. RAM’s PIN still protects the tab.
+
+The illustrated pop-up runs outside Notification Center and can appear and play during Focus. Turn it off in this profile to use macOS banners and notification controls instead. RAM uses the native banner when macOS reports a locked screen. macOS may hide the attached image in compact banners. People who recognize a profile’s artwork or sound may infer which profile received an alert. Choose the same pair across profiles to keep them indistinguishable.
 
 The artwork and sound assets ship with the project. To regenerate them, run `node scripts/generate-alert-art.js` with librsvg installed and `node scripts/generate-alert.js`.
 
 ## Private Discord alerts
 
 1. In **Settings → Notifications** enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.
-2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. Check Focus and alert volume if the banner or three-second chime is missing.
+2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. These macOS permissions apply to native delivery. Check output volume for illustrated alerts.
 3. Open or reload [Discord](https://discord.com/app) in a regular tab outside Finance, enable desktop notifications in [Discord settings](https://support.discord.com/hc/en-us/articles/215253258-Notifications-Settings-101) and keep the tab open.
 
 RAM shows “You have a new notification.” even when unlocked. The page sends a signal without the sender, message, icon or server. Clicking a locked alert brings up RAM’s PIN screen. With locked alerts enabled, an eligible Discord tab can keep the shared CyberGhost connection running for all RAM tabs during a lock. Panic and full wipes close the tabs and stop that connection.

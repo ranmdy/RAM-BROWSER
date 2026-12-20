@@ -1,0 +1,98 @@
+'use strict';
+
+const {app, BrowserWindow, powerMonitor, screen} = require('electron');
+const {pathToFileURL} = require('node:url');
+const path = require('node:path');
+const {resolveStyle, notificationStyle} = require('./alert-styles');
+
+// A single transient, non-activating window. It has no browser preload,
+// browsing session or access to profile data. Only trusted local assets
+// and RAM's own short status text are passed to it.
+function createDesktopAlert() {
+  let active = null;
+  let screenLocked = false;
+  let repeat = null;
+
+  function clear() {
+    const old = active;
+    active = null;
+    repeat = null;
+    if (old && !old.isDestroyed()) old.destroy();
+  }
+  function watch() {
+    powerMonitor.on('lock-screen', () => { screenLocked = true; clear(); });
+    powerMonitor.on('unlock-screen', () => { screenLocked = false; });
+    powerMonitor.on('suspend',clear);
+  }
+  function available(style) {
+    return process.platform === 'darwin' && style?.illustrated && !screenLocked &&
+      powerMonitor.getSystemIdleState(60) !== 'locked';
+  }
+  function show({style, body, focus, failed}) {
+    // Coalesce bursts without cutting off the first chime. A click
+    // still targets the most recent matching tab.
+    if (active && repeat?.({style,body,focus,failed})) return true;
+    clear();
+    const {workArea} = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const width = Math.min(420, workArea.width-24);
+    const win = new BrowserWindow({
+      width, height:134, x:workArea.x+workArea.width-width-10, y:workArea.y+8,
+      show:false, frame:false, transparent:true, backgroundColor:'#00000000',
+      focusable:false, fullscreenable:false, resizable:false, movable:false,
+      minimizable:false, maximizable:false, skipTaskbar:true, hasShadow:false,
+      acceptFirstMouse:true, type:'panel', roundedCorners:false,
+      webPreferences:{
+        preload:path.join(__dirname,'../alert-preload.js'),
+        sandbox:true, nodeIntegration:false, contextIsolation:true,
+        partition:'ram-illustrated-alert', autoplayPolicy:'no-user-gesture-required'
+      }
+    });
+    active = win;
+    let timer;
+    const wc = win.webContents;
+    function play() {
+      clearTimeout(timer);
+      wc.send('card:play');
+      timer = setTimeout(clear,7500);
+    }
+    repeat = next => {
+      if (style.art !== next.style.art || style.tone !== next.style.tone || body !== next.body) return false;
+      focus = next.focus;
+      failed = next.failed;
+      if (win.isVisible()) play();
+      return true;
+    };
+    const fail = () => {
+      if (active !== win) return;
+      clear();
+      failed();
+    };
+    win.once('closed',()=>{
+      clearTimeout(timer);
+      if (active === win) { active = null; repeat = null; }
+    });
+    wc.setWindowOpenHandler(()=>({action:'deny'}));
+    wc.on('will-navigate', e=>e.preventDefault());
+    wc.once('render-process-gone',fail);
+    win.setAlwaysOnTop(true,'floating');
+    win.setVisibleOnAllWorkspaces(true,{visibleOnFullScreen:true,skipTransformProcessType:true});
+    wc.on('ipc-message',(event,channel)=>{
+      if (active !== win || event.senderFrame !== wc.mainFrame) return;
+      if (channel === 'card:ready') {
+        win.showInactive();
+        play();
+      } else if (channel === 'card:dismiss') clear();
+      else if (channel === 'card:open') { clear(); focus(); }
+      else if (channel === 'card:failed') fail();
+    });
+    timer = setTimeout(fail,5000);
+    const folder = app.isPackaged ? process.resourcesPath : path.resolve(__dirname,'../../../build');
+    const sound = pathToFileURL(path.join(folder,notificationStyle(style).sound)).href;
+    win.loadFile(path.join(__dirname,'../../renderer/alert.html')).then(()=>{
+      if (active === win) wc.send('card:init',{art:resolveStyle(style).art,sound,body});
+    }).catch(fail);
+    return true;
+  }
+  return {clear,available,watch,show};
+}
+module.exports = {createDesktopAlert};

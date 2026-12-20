@@ -48,11 +48,12 @@ function createDiscordTracker(now = Date.now) {
   };
 }
 
-function createPrivateAlerts({ Notification, platform = process.platform, now = Date.now }) {
+function createPrivateAlerts({ Notification, desktop, platform = process.platform, now = Date.now }) {
   const pending = new Set();
   let recent = [];
   let used = false;
   function clear() {
+    desktop?.clear();
     recent = [];
     for (const item of pending) {
       try { item.close(); } catch {}
@@ -64,7 +65,8 @@ function createPrivateAlerts({ Notification, platform = process.platform, now = 
     }
   }
   function show({ focus, failed, style, test = false }) {
-    if (!Notification.isSupported()) return false;
+    const illustrated = desktop?.available(style);
+    if (!illustrated && !Notification.isSupported()) return false;
     // Bound native popup spam from a runaway page. No message IDs or content
     // are used for tracking, grouping or deduplication.
     const time = now();
@@ -73,8 +75,10 @@ function createPrivateAlerts({ Notification, platform = process.platform, now = 
     recent.push(time);
     let item;
     try {
+      const body = test ? 'This is a test notification.' : message;
+      if (illustrated) return desktop.show({style,body,focus,failed});
       item = new Notification({
-        title:'RAM Browser', body: test ? 'This is a test notification.' : message,
+        title:'RAM Browser', body,
         groupId, silent:false,
         ...notificationStyle(style,platform)
       });

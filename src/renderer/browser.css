@@ -159,29 +159,6 @@ body.fullscreen .tab-bar {padding-left:10px}
 @media(max-width:760px) {#sProxyUrl {flex-basis:100%!important}}
 #alertFeedback:empty {display:none}
 
-/* A full illustration in the shell and a square attachment on macOS. */
-.alert-print {
-  --ink:#421b36; --paper:#ffdc94;
-  position:relative; isolation:isolate; display:flex; align-items:center;
-  text-align:left; color:#fffdf5; background:var(--ink); overflow:hidden;
-  border-radius:16px; height:126px; width:100%; pointer-events:none;
-}
-.alert-print[data-art=tide] {--ink:#0c3156;--paper:#80eee3}
-.alert-print[data-art=orbit] {--ink:#2c1949;--paper:#f1caff}
-.alert-print[data-art=grove] {--ink:#0d343b;--paper:#b6f6cb}
-.alert-print[data-art=bloom] {--ink:#4b1b3a;--paper:#ffb798}
-.alert-print[data-art=beacon] {--ink:#162345;--paper:#ffda8d}
-.alert-illustration {
-  position:absolute; right:0; height:100%; width:47%; object-fit:cover; object-position:50% 47%;
-  mask-image:linear-gradient(90deg,transparent,#000 38%); z-index:-1;
-}
-.alert-print::before {
-  content:""; position:absolute; inset:0; z-index:-2;
-  background:radial-gradient(ellipse at 48% 140%,color-mix(in srgb,var(--paper) 29%,transparent),transparent 70%);
-}
-.alert-copy {display:grid;gap:11px;padding:0 24px}
-.alert-brand {display:flex;align-items:center;gap:9px;color:var(--paper);font-size:13px;font-weight:600}
-.alert-copy strong {font-size:clamp(15px,1.72vw,21px);font-weight:550;letter-spacing:-.025em}
 #lockedAlert {width:min(396px,85vw);height:116px;margin-bottom:24px;box-shadow:var(--shadow)}
 #privateBanner {
   position:fixed;top:7px;left:50%;transform:translateX(-50%);width:350px;height:75px;
@@ -231,3 +208,5 @@ body.fullscreen .tab-bar {padding-left:10px}
   #alertPreview .alert-copy {width:63%;padding:0 12px}
   #alertPreview .alert-copy strong {font-size:15px}
 }
+
+#desktopStyleRow {border:0;padding-bottom:0}

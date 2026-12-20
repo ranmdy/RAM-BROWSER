@@ -6,6 +6,7 @@
 <title>Ram Browser</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src data:; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="src/renderer/controls.css">
+<link rel="stylesheet" href="src/renderer/alert.css">
 <link rel="stylesheet" href="src/renderer/browser.css">
 </head>
 <body>
@@ -589,6 +590,11 @@
           <fieldset id="artPicker" disabled><legend>Artwork</legend>
             <div id="artOptions"></div>
           </fieldset>
+          <div class="s-row" id="desktopStyleRow" hidden>
+            <div class="s-row-label"><strong>Illustrated desktop pop-up</strong>
+              <span>Replaces the Mac banner while your Mac is unlocked. It can appear and play sound during Focus. Turn off for Notification Center.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="illustratedAlerts" disabled><span class="s-toggle-track"></span></label>
+          </div>
           <div class="alert-audio">
             <label for="alertTone">Tone</label>
             <select class="s-select" id="alertTone" disabled></select>
@@ -611,7 +617,7 @@
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordLocked" disabled><span class="s-toggle-track"></span></label>
           </div>
         </div>
-        <p class="settings-subheading">macOS controls banner layout and sound. Your artwork and tone can identify this profile to someone nearby.</p>
+        <p class="settings-subheading">On the Mac lock screen, alerts use Notification Center. Artwork and sound may identify your profile to people nearby.</p>
       </div>
 
       <!-- ── Vault ─────────────────────────────────────── -->

@@ -11,7 +11,7 @@ async function launch() {
   const exe = process.env.RAM_TEST_EXE;
   app = await electron.launch({
     ...(exe ? {executablePath:exe} : {}),
-    args:[...(exe ? [] : [path.resolve(__dirname,'../..')]), '--use-mock-keychain'],
+    args:[...(exe ? [] : [path.resolve(__dirname,'../..')]), '--use-mock-keychain','--mute-audio'],
     env:{...process.env,NODE_ENV:'test',RAM_USER_DATA:dir,RAM_REQUIRE_VPN:'0',RAM_PROXY_URL:'',PHANTOM_PROXY_URL:''}
   });
   page = await app.firstWindow();
@@ -49,6 +49,8 @@ const delivered = () => app.evaluate(()=>globalThis.delivered.map(n=>({title:n.t
 test.beforeEach(async()=>{
   dir=fs.mkdtempSync(path.join(os.tmpdir(),'ram-alerts-'));
   await launch();
+  // Existing native-banner tests explicitly choose that delivery mode.
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:false,locked:false,illustrated:false}));
 });
 test.afterEach(async()=>{
   await app?.close();
@@ -286,4 +288,69 @@ test('only built-in assets can be used, and each is present in the app',async()=
       }
     }
   }
+});
+
+test('illustrated pop-up plays the profile sound once and respects the PIN and Panic',async()=>{
+  test.skip(process.platform!=='darwin','Mac desktop card');
+  await fixture();
+  await page.click('#btnSettings');
+  await page.click('[data-section=notifications]');
+  await page.click('#illustratedAlerts + span');
+  await expect.poll(()=>page.evaluate(async()=>(await phantom.privateAlerts.get()).illustrated)).toBe(true);
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:true,art:'orbit',tone:'nova'}));
+  await page.click('#settingsBack');
+  const id=await visit();
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.set(uuid,'4502');
+    phantom.security.lock();
+  });
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  const pop = async()=>{
+    const ready = app.waitForEvent('window',{timeout:5000});
+    await signal(id);
+    const popup = await ready;
+    await expect(popup.locator('#card')).toHaveAttribute('data-art','orbit');
+    await expect(popup.locator('#body')).toHaveText('You have a new notification.');
+    await expect.poll(()=>popup.evaluate(()=>document.querySelector('audio').currentTime)).toBeGreaterThan(0);
+    expect(await popup.evaluate(()=>document.querySelector('audio').currentSrc)).toMatch(/RamNova\.wav$/);
+    expect(await popup.evaluate(()=>typeof window.phantom)).toBe('undefined');
+    expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>
+      w.webContents.getURL().endsWith('/alert.html') && w.isVisible() && w.isAlwaysOnTop() && !w.isFocused()))).toBe(true);
+    expect(await delivered()).toHaveLength(0);
+    return popup;
+  };
+  const first = await pop();
+  await signal(id);
+  await expect.poll(()=>first.evaluate(()=>document.querySelector('audio').currentTime)).toBeGreaterThan(.3);
+  expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)).toBe(2);
+  await first.click('#dismiss');
+  await expect.poll(()=>first.isClosed()).toBe(true);
+  const second = await pop();
+  await second.click('#card');
+  await expect.poll(()=>second.isClosed()).toBe(true);
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  const third = await pop();
+  await page.evaluate(()=>phantom.privacy.panic());
+  await expect.poll(()=>third.isClosed()).toBe(true);
+  await expect(page.locator('#lockedAlert')).toBeHidden();
+});
+
+test('Mac screen lock falls back to Notification Center and unlock restores the card',async()=>{
+  test.skip(process.platform!=='darwin','Mac desktop card');
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:true,illustrated:true}));
+  // The synthetic power events affect only this test process.
+  await app.evaluate(({powerMonitor})=>powerMonitor.emit('lock-screen'));
+  await page.evaluate(()=>phantom.privateAlerts.test());
+  await expect.poll(delivered).toHaveLength(1);
+  expect(app.windows()).toHaveLength(1);
+  await app.evaluate(({powerMonitor})=>powerMonitor.emit('unlock-screen'));
+  const next=app.waitForEvent('window',{timeout:5000});
+  await page.evaluate(()=>phantom.privateAlerts.test());
+  const popup=await next;
+  await expect(popup.locator('#card')).toBeVisible();
+  await expect(popup.locator('#body')).toHaveText('This is a test notification.');
+  expect(await delivered()).toHaveLength(1);
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:true,illustrated:false}));
+  await expect.poll(()=>popup.isClosed()).toBe(true);
 });

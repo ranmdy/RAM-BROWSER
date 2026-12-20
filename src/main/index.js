@@ -209,10 +209,13 @@ const notificationQueue = [];
 // worker permissions remain denied, so previews cannot bypass redaction.
 const { createPrivateAlerts, createDiscordTracker, isDiscord } = require('./privacy/private-alerts');
 const { artworks, tones, defaultStyle, resolveStyle, notificationStyle } = require('./privacy/alert-styles');
-const alerts = createPrivateAlerts({ Notification });
+const { createDesktopAlert } = require('./privacy/desktop-alert');
+const desktop = createDesktopAlert();
+const canIllustrate = process.platform === 'darwin';
+const alerts = createPrivateAlerts({ Notification, desktop });
 const alertTabs = new Map();
 let alertDefault = defaultStyle();
-let alertPrefs = {enabled:false, locked:false, ...alertDefault};
+let alertPrefs = {enabled:false, locked:false, illustrated:canIllustrate, ...alertDefault};
 let retainedRoute = false;
 
 function alertsAvailable() {
@@ -223,6 +226,7 @@ function alertState(ws) {
   const writable = !!ws && !ws.profile && !isScreenLocked && alertsAvailable();
   return {
     writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked,
+    canIllustrate, illustrated:writable && alertPrefs.illustrated,
     owner:writable ? activeProfileUuid : null, artworks, tones,
     ...resolveStyle(writable ? alertPrefs : null)
   };
@@ -283,7 +287,7 @@ function discordTitleChanged(wc, title) {
 function showDiscordAlert(tab, wc, registration) {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
-  ws.win.webContents.send('private-alert:event',{art:alertPrefs.art});
+  ws.win.webContents.send('private-alert:event',{art:alertPrefs.art,desktop:desktop.available(alertPrefs)});
   alerts.show({
     style:alertPrefs,
     focus() {
@@ -304,10 +308,12 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   if (!ws || !alertState(ws).writable || typeof value?.enabled !== 'boolean' ||
       typeof value.locked !== 'boolean') throw Error('Unlock a regular profile first.');
   if ((value.owner !== undefined && value.owner !== activeProfileUuid) ||
+      (value.illustrated !== undefined && typeof value.illustrated !== 'boolean') ||
       (value.art !== undefined && !artworks.includes(value.art)) ||
       (value.tone !== undefined && !tones.includes(value.tone))) throw Error('Invalid profile or alert style.');
   const prefs = {
     enabled:value.enabled, locked:value.enabled && value.locked,
+    illustrated:canIllustrate && (value.reset === true || (value.illustrated ?? alertPrefs.illustrated)),
     ...(value.reset === true ? alertDefault : resolveStyle(value,alertPrefs))
   };
   const uuid = activeProfileUuid;
@@ -319,6 +325,7 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   await profileManager.writePrefs(uuid,{...stored,privateAlerts:prefs},key);
   if (uuid === activeProfileUuid) {
     if (!prefs.enabled && (alertPrefs.enabled || value.reset)) resetAlerts();
+    if (prefs.illustrated !== alertPrefs.illustrated) desktop.clear();
     alertPrefs = prefs;
     notifyAlertPrefs();
   }
@@ -651,6 +658,7 @@ async function activateProfile(profile, key) {
   alertDefault = defaultStyle(styleIndex);
   alertPrefs = {
     ...resolveStyle(prefs.privateAlerts,alertDefault),
+    illustrated:canIllustrate && prefs.privateAlerts?.illustrated !== false,
     enabled:prefs.privateAlerts?.enabled === true,
     locked:prefs.privateAlerts?.enabled === true && prefs.privateAlerts.locked === true
   };
@@ -696,11 +704,19 @@ function flushNotificationQueue() {
     // Drop items queued for a different profile — profile A's notifications
     // must never display after switching to profile B.
     if (profileUuid !== activeProfileUuid) continue;
-    try { new Notification({ title, body, ...notificationStyle(alertPrefs) }).show(); } catch {}
+    displayAppNotice(title,body);
   }
 }
 
 const NOTIFICATION_QUEUE_MAX = 50;
+
+function displayAppNotice(title,body) {
+  try {
+    if (desktop.available(alertPrefs)) {
+      desktop.show({style:alertPrefs, body, focus:()=>mainWindow?.show(), failed:()=>{}});
+    } else new Notification({title,body,...notificationStyle(alertPrefs)}).show();
+  } catch {}
+}
 
 function sendNotification(title, body) {
   // Ghost (decoy) mode: hard-drop — never queue, never display (spec 6.14).
@@ -712,7 +728,7 @@ function sendNotification(title, body) {
     return;
   }
   if (Notification.isSupported()) {
-    try { new Notification({ title, body, ...notificationStyle(alertPrefs) }).show(); } catch {}
+    displayAppNotice(title,body);
   }
 }
 
@@ -886,6 +902,7 @@ async function createBrowserWindow(profile = null) {
     }
     winState.tabViews.clear();
     windows.delete(win.id);
+    if (!windows.size) desktop.clear();
     if (winState.profile) {
       const parts = [...winState.partitions.values()];
       Promise.allSettled(parts.map(async (partition) => {
@@ -1281,6 +1298,7 @@ async function refreshAppMenu() {
 }
 
 app.whenReady().then(async () => {
+  desktop.watch();
   // 0a. Set custom minimal menu bar (rebuilt with profiles after init below)
   buildAppMenu();
 
@@ -1356,7 +1374,7 @@ app.whenReady().then(async () => {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (!windows.size) createMainWindow();
   });
 }).catch((err) => {
   console.error('[startup]', err.code || 'Initialization failed');
@@ -1994,6 +2012,7 @@ listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolea
 function lockGlobal(reason) {
   if (!activeProfileHasPin) return;
   isScreenLocked = true;
+  desktop.clear();
   lockEpoch++;
   sessionEpoch++;
   setVaultMode('locked');

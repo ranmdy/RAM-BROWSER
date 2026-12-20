@@ -354,3 +354,75 @@ test('Mac screen lock falls back to Notification Center and unlock restores the 
   await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:true,illustrated:false}));
   await expect.poll(()=>popup.isClosed()).toBe(true);
 });
+
+async function titleOfDiscord(id, value) {
+  await app.evaluate(({webContents},{id,value})=>
+    webContents.fromId(id).executeJavaScript('document.title='+JSON.stringify(value)),{id,value});
+}
+test('enabling on an open Friends tab shows a count and a detailed alert, then clears on lock',async()=>{
+  test.skip(process.platform!=='darwin','Mac desktop card');
+  await fixture();
+  const id=await visit();
+  await titleOfDiscord(id,'Discord | Friends');
+  await expect(page.locator('#discordBell')).toHaveText('Alerts off');
+  await page.click('#discordBell');
+  await expect(page.locator('#discordStatus')).toContainText('off for this profile');
+  await page.click('#illustratedAlerts + span');
+  await expect(page.locator('#discordAlerts')).toBeEnabled();
+  await page.click('#discordAlerts + span');
+  await expect(page.locator('#discordStatus')).toContainText('open Discord tab');
+  await expect(page.locator('#previewAlerts')).toBeChecked();
+  await page.click('#discordLocked + span');
+  await expect(page.locator('#discordLocked')).toBeEnabled();
+  await page.click('#settingsBack');
+  await expect(page.locator('#discordBell')).toHaveText('Alerts on');
+  const opening = app.waitForEvent('window',{timeout:5000});
+  await titleOfDiscord(id,'(4) Discord | Friends');
+  await titleOfDiscord(id,'Discord | Friends');
+  const card=await opening;
+  await expect(card.locator('#source')).toHaveText('Discord');
+  await expect(card.locator('#body')).toHaveText('4 unread');
+  if (process.env.RAM_PREVIEW_DIR) await card.screenshot({path:path.join(process.env.RAM_PREVIEW_DIR,'count.png'),omitBackground:true});
+  await titleOfDiscord(id,'(5) Discord | Friends');
+  expect(await signal(id)).toBe('granted');
+  await expect(card.locator('#body')).toHaveText('Private sender');
+  await expect(card.locator('#detail')).toHaveText('Sensitive content');
+  await page.waitForTimeout(550);
+  await expect(card.locator('#detail')).toHaveText('Sensitive content');
+  expect(await delivered()).toHaveLength(0);
+  await app.evaluate(({webContents},id)=>webContents.fromId(id).executeJavaScript(
+    "void new Notification('Alex', {body:'Are you free for a call later?'})"),id);
+  await expect(card.locator('#body')).toHaveText('Alex');
+  await expect(card.locator('#detail')).toHaveText('Are you free for a call later?');
+  if (process.env.RAM_PREVIEW_DIR) await card.screenshot({path:path.join(process.env.RAM_PREVIEW_DIR,'preview.png'),omitBackground:true});
+  await page.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    await phantom.pin.set(uuid,'4502');
+    phantom.security.lock();
+  });
+  await expect.poll(()=>card.isClosed()).toBe(true);
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  const next=app.waitForEvent('window',{timeout:5000});
+  await signal(id);
+  const locked=await next;
+  await expect(locked.locator('#body')).toHaveText('You have a new notification.');
+  await expect(locked.locator('body')).not.toContainText(/Private sender|Sensitive content|Discord/);
+});
+
+test('unlocked page notifications take precedence, native history and disabled previews omit private text',async()=>{
+  await fixture();
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:false}));
+  const id=await visit();
+  await titleOfDiscord(id,'Discord | Friends');
+  await signal(id);
+  await expect(page.locator('#privateBanner')).toContainText('Private sender');
+  await expect(page.locator('#privateBanner')).toContainText('Sensitive content');
+  await titleOfDiscord(id,'(1) Discord | Friends');
+  await page.waitForTimeout(550);
+  expect(await delivered()).toHaveLength(1);
+  expect(JSON.stringify(await delivered())).not.toMatch(/Private sender|Sensitive content/);
+  await page.evaluate(()=>phantom.privateAlerts.set({enabled:true,locked:false,previews:false}));
+  await signal(id);
+  await expect(page.locator('#privateBanner')).toHaveText(/You have a new notification/);
+  await expect(page.locator('#privateBanner')).not.toContainText(/Private sender|Sensitive content/);
+});

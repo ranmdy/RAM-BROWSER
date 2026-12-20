@@ -44,3 +44,10 @@ body:has(> #card) {
   color:white;cursor:pointer;font:18px/18px -apple-system,system-ui,sans-serif;
 }
 #dismiss:hover {background:#15131bdf}
+
+#card.detailed .alert-copy {gap:4px;width:62%;max-width:62%;grid-template-columns:minmax(0,1fr)}
+#card.detailed .alert-illustration {width:40%}
+#card.detailed .alert-brand {font-size:12px;margin-bottom:2px;gap:6px}
+#card.detailed .alert-brand svg {width:22px;height:16px}
+#card.detailed #body {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:650}
+#detail:not([hidden]) {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;font-size:14px;line-height:1.3;color:#fffdf5ed}

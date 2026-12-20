@@ -264,7 +264,7 @@ let pinExpectedLength = 6;
 function preparePinOverlay(len) {
   $('#browserToast').classList.remove('show');
   $('#browserToast').textContent = '';
-  $('#privateBanner').hidden = true;
+  clearPrivateBanner();
   $('#lockedAlert').hidden = true;
   pinExpectedLength = (len >= 4 && len <= 6) ? len : 6;
   const dots = $('.pin-dots');
@@ -739,6 +739,7 @@ if (hasBridge) {
 }
 
 function updateToolbarForTab(tab) {
+  $('#discordBell').hidden = tab.container === 'finance' || !tab.url?.startsWith('https://discord.com/');
   const ui = $('#urlInput'); if (ui && document.activeElement !== ui) ui.value = tab.url || '';
   $('#addressContainer').textContent = tab.container === 'default' ? '' : tab.container;
   $('#addressContainer').style.color = 'var(--c-'+tab.container+')';

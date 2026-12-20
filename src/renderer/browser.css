@@ -210,3 +210,12 @@ body.fullscreen .tab-bar {padding-left:10px}
 }
 
 #desktopStyleRow {border:0;padding-bottom:0}
+
+#discordBell {display:flex;align-items:center;justify-content:center;gap:4px;flex:none;font-size:12px;font-weight:550;color:var(--text-2);padding:5px 7px;border-radius:6px}
+#discordBell:hover {background:var(--hover)}
+#discordBell[data-enabled=true],#discordStatus.connected {color:var(--accent)}
+#discordBell[data-enabled=true] .bell-off {display:none}
+#discordStatus {font-size:13px;margin:8px 0 0;color:var(--text-2)}
+#privateBanner .alert-copy {max-width:68%;grid-template-columns:minmax(0,1fr)}
+#privateBanner strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:900px) {#discordBell span {display:none}}

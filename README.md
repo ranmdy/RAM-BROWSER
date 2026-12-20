@@ -80,11 +80,13 @@ The artwork and sound assets ship with the project. To regenerate them, run `nod
 
 ## Private Discord alerts
 
-1. In **Settings → Notifications** enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.
+1. Click the bell in a Discord tab or open **Settings → Notifications**. Enable **Play a sound and show an alert** for the current profile. Enable **Allow alerts while RAM is locked** separately if you want them behind the PIN screen. Both start off.
 2. Use **Test alert**. In [macOS notification settings](https://support.apple.com/en-nz/guide/mac-help/mh40583/mac), allow RAM Browser notifications, sounds and lock screen delivery. These macOS permissions apply to native delivery. Check output volume for illustrated alerts.
-3. Open or reload [Discord](https://discord.com/app) in a regular tab outside Finance, enable desktop notifications in [Discord settings](https://support.discord.com/hc/en-us/articles/215253258-Notifications-Settings-101) and keep the tab open.
+3. Keep [Discord](https://discord.com/app) open in a regular tab outside Finance. Enable desktop notifications in [Discord settings](https://support.discord.com/hc/en-us/articles/215253258-Notifications-Settings-101). RAM attaches to an open tab immediately. Reload once if Discord cached the previous permission.
 
-RAM shows “You have a new notification.” even when unlocked. The page sends a signal without the sender, message, icon or server. Clicking a locked alert brings up RAM’s PIN screen. With locked alerts enabled, an eligible Discord tab can keep the shared CyberGhost connection running for all RAM tabs during a lock. Panic and full wipes close the tabs and stop that connection.
+**Show previews while unlocked** starts on. Once you enable alerts, the illustrated card can show the Discord notification title and a short message preview. People nearby can see it. If Discord updates only the tab badge, the card shows the unread total, including mentions. The bell tells you whether alerts are on for this profile. A Discord ping by itself does not trigger a RAM alert.
+
+When RAM is PIN-locked or previews are off, alerts read “You have a new notification.” The Mac’s native notification history never receives the sender or message text from RAM. If you prefer native banners, look for the detailed preview in the RAM toolbar. Clicking a locked alert brings up RAM’s PIN screen. With locked alerts enabled, an eligible Discord tab can keep the shared CyberGhost connection running for all RAM tabs during a lock. Panic and full wipes close the tabs and stop that connection.
 
 An open Discord page can request a notification. RAM also compares the unread number at the start of the Discord tab title on channel pages. It chimes for increases, which can include mentions. It ignores the initial total and decreases. RAM pairs the two signals within two seconds to reduce duplicate alerts. It does not inspect chat messages. Events that produce neither signal can be missed, including muted conversations or friend updates. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. RAM limits desktop alerts to ten per five seconds.
 

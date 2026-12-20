@@ -207,7 +207,7 @@ const notificationQueue = [];
 
 // Only an opted-in main document can signal an alert. Native site and
 // worker permissions remain denied, so previews cannot bypass redaction.
-const { createPrivateAlerts, createDiscordTracker, isDiscord } = require('./privacy/private-alerts');
+const { createPrivateAlerts, createDiscordTracker, isDiscord, discordDetails } = require('./privacy/private-alerts');
 const { artworks, tones, defaultStyle, resolveStyle, notificationStyle } = require('./privacy/alert-styles');
 const { createDesktopAlert } = require('./privacy/desktop-alert');
 const desktop = createDesktopAlert();
@@ -215,7 +215,7 @@ const canIllustrate = process.platform === 'darwin';
 const alerts = createPrivateAlerts({ Notification, desktop });
 const alertTabs = new Map();
 let alertDefault = defaultStyle();
-let alertPrefs = {enabled:false, locked:false, illustrated:canIllustrate, ...alertDefault};
+let alertPrefs = {enabled:false, locked:false, previews:true, illustrated:canIllustrate, ...alertDefault};
 let retainedRoute = false;
 
 function alertsAvailable() {
@@ -226,6 +226,9 @@ function alertState(ws) {
   const writable = !!ws && !ws.profile && !isScreenLocked && alertsAvailable();
   return {
     writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked,
+    previews:writable && alertPrefs.previews,
+    connected:writable && [...alertTabs.keys()].some(wc=>eligibleDiscordTab(wc) &&
+      wc.getURL().startsWith('https://discord.com/channels/')),
     canIllustrate, illustrated:writable && alertPrefs.illustrated,
     owner:writable ? activeProfileUuid : null, artworks, tones,
     ...resolveStyle(writable ? alertPrefs : null)
@@ -244,8 +247,38 @@ function eligibleDiscordTab(wc) {
   if (!entry || entry[1].__ramPartition === PARTITIONS.get('finance')) return;
   return {ws, tabId:entry[0]};
 }
+function canPreviewAlerts() {
+  return alertPrefs.enabled && alertPrefs.previews && !isScreenLocked && !desktop.locked() && alertsAvailable();
+}
+function setPreviewMode(enabled) {
+  for (const [wc,registration] of alertTabs) {
+    if (!wc.isDestroyed()) wc.send('private-alert:mode',enabled);
+    if (!enabled) {
+      clearTimeout(registration.pending);
+      registration.pending = null;
+    }
+  }
+}
+function registerDiscordTab(wc,frame) {
+  if (alertTabs.get(wc)?.frame === frame) return;
+  const tracker = createDiscordTracker();
+  if (wc.getURL().startsWith('https://discord.com/channels/')) tracker.baseline(wc.getTitle());
+  alertTabs.set(wc,{frame,tracker});
+}
+function enableOpenDiscordTabs() {
+  for (const ws of windows.values()) {
+    for (const {webContents:wc} of ws.tabViews.values()) {
+      if (!eligibleDiscordTab(wc)) continue;
+      registerDiscordTab(wc,wc.mainFrame);
+      wc.send('private-alert:enable');
+    }
+  }
+}
 function forgetAlertTab(wc) {
-  if (!alertTabs.delete(wc)) return;
+  const registration = alertTabs.get(wc);
+  if (!registration) return;
+  clearTimeout(registration.pending);
+  alertTabs.delete(wc);
   if (retainedRoute && !alertTabs.size) {
     retainedRoute = false;
     if (isScreenLocked) ghost.stop().catch(()=>{});
@@ -253,6 +286,7 @@ function forgetAlertTab(wc) {
 }
 function resetAlerts() {
   alerts.clear();
+  setPreviewMode(false);
   alertTabs.clear();
   retainedRoute = false;
   sendGlobalProfileWindows('private-alert:event',{clear:true});
@@ -264,14 +298,18 @@ function discordSignal(e) {
 ipcMain.on('private-alert:allowed', e => {
   // The preload needs the permission synchronously before the site initializes.
   const tab = !isScreenLocked && discordSignal(e);
-  if (tab) alertTabs.set(e.sender, {frame:e.senderFrame, tracker:createDiscordTracker()});
-  e.returnValue = !!tab;
+  if (tab) registerDiscordTab(e.sender,e.senderFrame);
+  e.returnValue = tab ? {previews:canPreviewAlerts()} : null;
 });
-ipcMain.on('private-alert:signal', e => {
+ipcMain.on('private-alert:signal', (e,payload) => {
   const tab = discordSignal(e);
   const registration = alertTabs.get(e.sender);
   if (!tab || registration?.frame !== e.senderFrame || (isScreenLocked && !alertPrefs.locked)) return;
-  if (registration.tracker.pageAlert()) showDiscordAlert(tab, e.sender, registration);
+  const fresh = registration.tracker.pageAlert();
+  if (!fresh && !registration.pending) return;
+  clearTimeout(registration.pending);
+  registration.pending = null;
+  showDiscordAlert(tab,e.sender,registration,payload);
 });
 function discordTitleChanged(wc, title) {
   const registration = alertTabs.get(wc);
@@ -282,14 +320,31 @@ function discordTitleChanged(wc, title) {
     registration.tracker.baseline('');
     return;
   }
-  if (registration.tracker.titleChanged(title)) showDiscordAlert(tab, wc, registration);
+  if (!registration.tracker.titleChanged(title)) return;
+  if (!canPreviewAlerts()) return showDiscordAlert(tab,wc,registration);
+  // Give a matching Discord notification a chance to provide the sender
+  // and message first. Never retain the actual tab title or message here.
+  clearTimeout(registration.pending);
+  const badge = discordDetails(null,title);
+  registration.pending = setTimeout(()=>{
+    registration.pending = null;
+    if (alertTabs.get(wc) !== registration || !eligibleDiscordTab(wc) ||
+        !wc.getURL().startsWith('https://discord.com/channels/') || isScreenLocked) return;
+    if (badge?.total) showDiscordAlert(tab,wc,registration,null,badge);
+  },450);
 }
-function showDiscordAlert(tab, wc, registration) {
+function showDiscordAlert(tab, wc, registration, payload, badge) {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
-  ws.win.webContents.send('private-alert:event',{art:alertPrefs.art,desktop:desktop.available(alertPrefs)});
+  const previews = canPreviewAlerts();
+  const details = previews ? (badge || discordDetails(payload,wc.getTitle())) : null;
+  if (previews && !details) return;
+  const illustrated = desktop.available(alertPrefs);
+  ws.win.webContents.send('private-alert:event',{
+    art:alertPrefs.art,desktop:illustrated,details:illustrated ? null : details
+  });
   alerts.show({
-    style:alertPrefs,
+    style:alertPrefs, details,
     focus() {
       if (!valid()) return;
       if (ws.win.isMinimized()) ws.win.restore();
@@ -308,11 +363,13 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   if (!ws || !alertState(ws).writable || typeof value?.enabled !== 'boolean' ||
       typeof value.locked !== 'boolean') throw Error('Unlock a regular profile first.');
   if ((value.owner !== undefined && value.owner !== activeProfileUuid) ||
+      (value.previews !== undefined && typeof value.previews !== 'boolean') ||
       (value.illustrated !== undefined && typeof value.illustrated !== 'boolean') ||
       (value.art !== undefined && !artworks.includes(value.art)) ||
       (value.tone !== undefined && !tones.includes(value.tone))) throw Error('Invalid profile or alert style.');
   const prefs = {
     enabled:value.enabled, locked:value.enabled && value.locked,
+    previews:value.reset === true || (value.previews ?? alertPrefs.previews),
     illustrated:canIllustrate && (value.reset === true || (value.illustrated ?? alertPrefs.illustrated)),
     ...(value.reset === true ? alertDefault : resolveStyle(value,alertPrefs))
   };
@@ -325,8 +382,14 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   await profileManager.writePrefs(uuid,{...stored,privateAlerts:prefs},key);
   if (uuid === activeProfileUuid) {
     if (!prefs.enabled && (alertPrefs.enabled || value.reset)) resetAlerts();
-    if (prefs.illustrated !== alertPrefs.illustrated) desktop.clear();
+    const activating = prefs.enabled && !alertPrefs.enabled;
+    if (prefs.illustrated !== alertPrefs.illustrated || prefs.previews !== alertPrefs.previews) {
+      desktop.clear();
+      sendGlobalProfileWindows('private-alert:event',{clear:true});
+    }
     alertPrefs = prefs;
+    if (activating && !isScreenLocked) enableOpenDiscordTabs();
+    setPreviewMode(canPreviewAlerts());
     notifyAlertPrefs();
   }
   return alertState(ws);
@@ -658,6 +721,7 @@ async function activateProfile(profile, key) {
   alertDefault = defaultStyle(styleIndex);
   alertPrefs = {
     ...resolveStyle(prefs.privateAlerts,alertDefault),
+    previews:prefs.privateAlerts?.previews !== false,
     illustrated:canIllustrate && prefs.privateAlerts?.illustrated !== false,
     enabled:prefs.privateAlerts?.enabled === true,
     locked:prefs.privateAlerts?.enabled === true && prefs.privateAlerts.locked === true
@@ -1298,7 +1362,10 @@ async function refreshAppMenu() {
 }
 
 app.whenReady().then(async () => {
-  desktop.watch();
+  desktop.watch(locked=>{
+    setPreviewMode(!locked && canPreviewAlerts());
+    if (locked) sendGlobalProfileWindows('private-alert:event',{clear:true});
+  });
   // 0a. Set custom minimal menu bar (rebuilt with profiles after init below)
   buildAppMenu();
 
@@ -2012,6 +2079,7 @@ listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolea
 function lockGlobal(reason) {
   if (!activeProfileHasPin) return;
   isScreenLocked = true;
+  setPreviewMode(false);
   desktop.clear();
   lockEpoch++;
   sessionEpoch++;
@@ -2048,6 +2116,7 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   if (checked.result === 'valid' && !proxyUrl && !routingError) await ghost.resume();
   if (lockEpoch !== epoch || quitting || panicPromise) return { result:'busy', error:'Unlock interrupted. Please try again.' };
   isScreenLocked = false;
+  setPreviewMode(canPreviewAlerts());
   retainedRoute = false;
   notifyStoragePolicy();
   notifyAlertPrefs();

@@ -30,6 +30,10 @@
         <svg class="svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
       </span>
       <input id="urlInput" type="text" aria-label="Address" spellcheck="false" autocomplete="off" placeholder="Search or enter address">
+      <button id="discordBell" hidden aria-label="Discord notification settings">
+        <svg class="svg-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 10a7 7 0 0 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7M10 21h4"/><path class="bell-off" d="M3 3l18 18"/></svg>
+        <span>Alerts off</span>
+      </button>
       <span id="addressContainer"></span>
       <button class="reload-btn" id="btnReload" data-tip="Reload">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
@@ -584,7 +588,26 @@
 
       <div class="settings-section" id="s-notifications">
         <div class="settings-heading">Notifications</div>
-        <div class="settings-subheading">Customize alerts for <strong id="alertOwner">this profile</strong>. Messages and sender names stay private.</div>
+        <div class="settings-subheading">Customize alerts for <strong id="alertOwner">this profile</strong>. Locking RAM hides sender names and message text.</div>
+        <div class="s-group">
+          <div class="s-group-title">Discord Web</div>
+          <p id="discordStatus" role="status"></p>
+          <div class="s-row">
+            <div class="s-row-label"><strong>Play a sound and show an alert</strong>
+              <span>Keep Discord open outside Finance. Enable desktop notifications in Discord to receive details.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordAlerts" disabled><span class="s-toggle-track"></span></label>
+          </div>
+          <div class="s-row">
+            <div class="s-row-label"><strong>Show previews while unlocked</strong>
+              <span>Show the sender and message in RAM’s pop-up. If only the unread count changes, show Discord and the count. Anyone nearby can see these details.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="previewAlerts" disabled><span class="s-toggle-track"></span></label>
+          </div>
+          <div class="s-row">
+            <div class="s-row-label"><strong>Allow alerts while RAM is locked</strong>
+              <span>Discord can stay online behind the PIN screen. If CyberGhost is already connected, an open Discord tab keeps it active for all RAM tabs during the lock. Panic still clears the session.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordLocked" disabled><span class="s-toggle-track"></span></label>
+          </div>
+        </div>
         <div class="s-group alert-studio">
           <div id="alertPreview" class="alert-print" data-art="dunes"></div>
           <fieldset id="artPicker" disabled><legend>Artwork</legend>
@@ -603,19 +626,6 @@
             </button>
           </div>
           <p role="status" id="alertFeedback"></p>
-        </div>
-        <div class="s-group">
-          <div class="s-group-title">Discord Web</div>
-          <div class="s-row">
-            <div class="s-row-label"><strong>Play a sound and show an alert</strong>
-              <span>Reload Discord in a regular tab outside Finance and enable desktop notifications in Discord. RAM also chimes when the unread count in the tab title increases, including for mentions.</span></div>
-            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordAlerts" disabled><span class="s-toggle-track"></span></label>
-          </div>
-          <div class="s-row">
-            <div class="s-row-label"><strong>Allow alerts while RAM is locked</strong>
-              <span>Discord can stay online behind the PIN screen. If CyberGhost is already connected, an open Discord tab keeps it active for all RAM tabs during the lock. Panic still clears the session.</span></div>
-            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordLocked" disabled><span class="s-toggle-track"></span></label>
-          </div>
         </div>
         <p class="settings-subheading">On the Mac lock screen, alerts use Notification Center. Artwork and sound may identify your profile to people nearby.</p>
       </div>

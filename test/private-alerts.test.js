@@ -27,3 +27,26 @@ test('pair title and notification API events one to one within two seconds in ei
   assert.equal(tracker.titleChanged('(3) Discord'),true);
   assert.equal(tracker.titleChanged('(4) Discord'),true);
 });
+
+test('unlocked cards honor capped counts and never infer the sender from a channel title',()=>{
+  const {discordDetails} = require('../src/main/privacy/private-alerts');
+  assert.deepEqual(discordDetails(null,'(99+) Discord | Unrelated channel'),{
+    heading:'99+ unread',detail:'',total:'99+ unread'
+  });
+  assert.equal(discordDetails(null,'Discord | (9) Unrelated channel'),null);
+  assert.equal(discordDetails(null,'(8) Another site'),null);
+  const preview = discordDetails({title:'Alex\n\u202e H',body:'A'.repeat(200)},'Discord | Friends');
+  assert.equal(preview.heading,'Alex H');
+  assert.equal(preview.detail.length,180);
+  assert.ok(preview.detail.endsWith('…'));
+});
+
+test('clearing a badge does not swallow the next sender preview in a burst',()=>{
+  const tracker = createDiscordTracker();
+  tracker.baseline('Discord | Friends');
+  assert.equal(tracker.titleChanged('(4) Discord | Friends'),true);
+  assert.equal(tracker.titleChanged('Discord | Friends'),false);
+  assert.equal(tracker.titleChanged('(5) Discord | Friends'),true);
+  assert.equal(tracker.pageAlert(),false);
+  assert.equal(tracker.pageAlert(),true);
+});

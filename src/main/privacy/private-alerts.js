@@ -2,7 +2,7 @@
 
 const { notificationStyle } = require('./alert-styles');
 
-// Never include site text or metadata in an alert.
+// Locked alerts and the OS notification history never include message text.
 const groupId = 'ram-private-alerts';
 const message = 'You have a new notification.';
 function isDiscord(url) {
@@ -16,6 +16,23 @@ function unreadCount(title) {
   const badge = /^\s*\((\d{1,6})\+?\)\s*Discord\b/i.exec(title);
   if (badge) return Number(badge[1]);
   return /^\s*Discord\b/i.test(title) ? 0 : null;
+}
+
+function previewText(value, size) {
+  if (typeof value !== 'string') return '';
+  const text = value.slice(0,size*2).replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g,' ')
+    .replace(/\s+/g,' ').trim();
+  const chars = Array.from(text);
+  return chars.length > size ? chars.slice(0,size-1).join('') + '…' : text;
+}
+
+function discordDetails(payload,title) {
+  const sender = previewText(payload?.title,80);
+  const preview = previewText(payload?.body,180);
+  const badge = /^\s*\((\d{1,6}\+?)\)\s*Discord\b/i.exec(title);
+  const total = badge && parseInt(badge[1],10)>0 ? badge[1]+' unread' : '';
+  if (!sender && !preview && !total) return null;
+  return {heading:sender || (preview ? 'Discord' : total), detail:preview || (sender ? total : ''), total};
 }
 
 // Track only the unread total and short-lived timestamps per document.
@@ -36,10 +53,13 @@ function createDiscordTracker(now = Date.now) {
     return true;
   }
   return {
-    baseline(title) { previous = unreadCount(title); },
+    baseline(title) { previous = unreadCount(title); unmatched = []; },
     titleChanged(title) {
       const count = unreadCount(title);
       if (count === null) return false;
+      // An acknowledged badge cannot describe a future message. Without
+      // this reset, reading a DM could swallow the next sender preview.
+      if (previous !== null && count < previous) unmatched = [];
       const increased = previous !== null && count > previous;
       previous = count;
       return increased && accept('title');
@@ -64,7 +84,7 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
       used = false;
     }
   }
-  function show({ focus, failed, style, test = false }) {
+  function show({ focus, failed, style, details, test = false }) {
     const illustrated = desktop?.available(style);
     if (!illustrated && !Notification.isSupported()) return false;
     // Bound native popup spam from a runaway page. No message IDs or content
@@ -76,9 +96,9 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
     let item;
     try {
       const body = test ? 'This is a test notification.' : message;
-      if (illustrated) return desktop.show({style,body,focus,failed});
+      if (illustrated) return desktop.show({style,body,details,focus,failed});
       item = new Notification({
-        title:'RAM Browser', body,
+        title:details ? 'Discord' : 'RAM Browser', body:details?.total || body,
         groupId, silent:false,
         ...notificationStyle(style,platform)
       });
@@ -102,4 +122,4 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
   return { clear, show };
 }
 
-module.exports = { createPrivateAlerts, createDiscordTracker, isDiscord };
+module.exports = { createPrivateAlerts, createDiscordTracker, isDiscord, discordDetails };

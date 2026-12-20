@@ -2,42 +2,62 @@
 // Best-effort page API mitigations. No profile, keys or IPC bridge in page code.
 const { webFrame, ipcRenderer, contextBridge } = require('electron');
 
-// Discord's page-level notification calls become content-free signals.
-// The site's underlying OS notification permission stays denied, including
-// in workers. No page receives the Electron bridge or a privileged API.
-if (process.isMainFrame && location.origin === 'https://discord.com' &&
-    ipcRenderer.sendSync('private-alert:allowed') === true) {
-  window.addEventListener('ram-private-alert', () => ipcRenderer.send('private-alert:signal'));
-  contextBridge.executeInMainWorld({
-    func: () => {
-      const signal = () => window.dispatchEvent(new Event('ram-private-alert'));
-      class PrivateNotification extends EventTarget {
-        static get permission() { return 'granted'; }
-        static async requestPermission(callback) {
-          if (typeof callback === 'function') callback('granted');
-          return 'granted';
-        }
-        constructor() {
-          super();
-          signal();
-          queueMicrotask(() => {
-            const e = new Event('show');
+// Only the opted-in top document can request alerts. Never forward icons,
+// links, account IDs or arbitrary notification options. Native web and
+// worker permissions stay denied, including when previews are on.
+if (process.isMainFrame && location.origin === 'https://discord.com') {
+  let installed = false;
+  let previews = false;
+  ipcRenderer.on('private-alert:mode',(_event,enabled)=>{ previews = enabled; });
+  ipcRenderer.on('private-alert:enable',install);
+  install();
+
+  function install() {
+    const mode = ipcRenderer.sendSync('private-alert:allowed');
+    if (!mode) return;
+    previews = mode.previews;
+    if (installed) return;
+    installed = true;
+    window.addEventListener('ram-private-alert', event => {
+      const data = previews && event.detail;
+      ipcRenderer.send('private-alert:signal',data ? {
+        title:typeof data.title === 'string' ? data.title.slice(0,160) : '',
+        body:typeof data.body === 'string' ? data.body.slice(0,360) : ''
+      } : null);
+    });
+    contextBridge.executeInMainWorld({
+      func: () => {
+        const signal = (title,options) => window.dispatchEvent(new CustomEvent('ram-private-alert',{
+          detail:{title,body:options?.body}
+        }));
+        class PrivateNotification extends EventTarget {
+          static get permission() { return 'granted'; }
+          static async requestPermission(callback) {
+            if (typeof callback === 'function') callback('granted');
+            return 'granted';
+          }
+          constructor(title,options) {
+            super();
+            signal(title,options);
+            queueMicrotask(() => {
+              const e = new Event('show');
+              this.dispatchEvent(e);
+              this.onshow?.(e);
+            });
+          }
+          close() {
+            const e = new Event('close');
             this.dispatchEvent(e);
-            this.onshow?.(e);
-          });
+            this.onclose?.(e);
+          }
         }
-        close() {
-          const e = new Event('close');
-          this.dispatchEvent(e);
-          this.onclose?.(e);
+        Object.defineProperty(window, 'Notification', { configurable:true, value:PrivateNotification });
+        if (window.ServiceWorkerRegistration) {
+          ServiceWorkerRegistration.prototype.showNotification = async (title,options) => { signal(title,options); };
         }
       }
-      Object.defineProperty(window, 'Notification', { configurable:true, value:PrivateNotification });
-      if (window.ServiceWorkerRegistration) {
-        ServiceWorkerRegistration.prototype.showNotification = async () => { signal(); };
-      }
-    }
-  });
+    });
+  }
 }
 
 const MAIN_WORLD_PATCHES = `(() => {

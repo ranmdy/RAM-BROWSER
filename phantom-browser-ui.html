@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="src/renderer/alert.css">
 <link rel="stylesheet" href="src/renderer/browser.css">
 <link rel="stylesheet" href="src/renderer/orion.css">
+<link rel="stylesheet" href="src/renderer/inbox.css">
 </head>
 <body>
 
@@ -42,6 +43,11 @@
     </div>
 
 
+    <button id="openInbox" hidden class="tb-icon" data-tip="Notification history" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" class="svg-icon" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v7m-18 0v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7h-5l-2 3h-4l-2-3H3M8 8h8"/>
+      </svg><span id="inboxCount" hidden></span>
+    </button>
     <button id="btnVpn" class="tb-icon" data-tip="CyberGhost VPN">
       <svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>VPN</span>
     </button>
@@ -619,13 +625,17 @@
           </div>
         </div>
         <div class="s-group alert-studio">
+          <div class="s-row" hidden id="workspaceOptions">
+            <div class="s-row-label"><strong>Discord workspace</strong><span>Choose a window layout, change tab labels and review notifications.</span></div>
+            <button id="manageSlots" class="s-btn">Customize tabs</button>
+          </div>
           <div id="alertPreview" class="alert-print" data-art="dunes"></div>
           <fieldset id="artPicker" disabled><legend>Artwork</legend>
             <div id="artOptions"></div>
           </fieldset>
           <div class="s-row" id="desktopStyleRow" hidden>
             <div class="s-row-label"><strong>Illustrated desktop pop-up</strong>
-              <span>Replaces the Mac banner while your Mac is unlocked. It can appear and play sound during Focus. Turn off for Notification Center.</span></div>
+              <span>Shows artwork while your Mac is unlocked. This pop-up can appear and play sound during Focus.</span></div>
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="illustratedAlerts" disabled><span class="s-toggle-track"></span></label>
           </div>
           <div class="alert-audio">
@@ -896,6 +906,7 @@
 
 <!-- Tab context menu -->
 <div id="tabContextMenu">
+  <div class="ctx-item" id="ctxCustomize" hidden>Customize tab alerts…</div>
   <div class="ctx-label">Move to container</div>
   <div class="ctx-item" data-container="default">Default</div>
   <div class="ctx-item" data-container="work">Work</div>
@@ -914,6 +925,32 @@
   <label><input type="checkbox" id="wStatusStrip" checked> Status strip</label>
 </div>
 
+<div id="inboxShade" hidden>
+  <aside id="inboxPanel" role="dialog" aria-modal="true" aria-label="Discord workspace">
+    <header><h2 id="inboxTitle">Notifications</h2><button id="closeInbox" aria-label="Close panel">×</button></header>
+    <nav><button id="showHistory">Inbox</button><button id="showEditor">Tab settings</button></nav>
+    <div id="historyView">
+      <div id="inboxTools"><span id="inboxStatus"></span><button id="readInbox">Mark all read</button><button id="clearInbox">Clear</button></div>
+      <div id="inboxList"></div>
+      <p>Last 100 alerts across all windows. RAM clears this list on quit.</p>
+    </div>
+    <div id="editorView" hidden>
+      <label>Window layout<select id="workspaceLayout"><option value="single">One window · 20 tabs</option><option value="split">Four windows · 5 tabs each</option></select></label>
+      <p id="layoutNote">Layout changes apply the next time you start RAM Discord.</p>
+      <label class="history-check"><input type="checkbox" id="macHistory"> Keep a copy in Mac Notification Center</label>
+      <p>Only the window and tab label go to your Mac. New alerts hide both while locked. macOS may show a second, silent banner.</p>
+      <hr>
+      <label>Account tab<select id="editSlot"></select></label>
+      <label>Tab name<input id="slotName" maxlength="24" autocomplete="off" spellcheck="false"></label>
+      <div id="slotPair"><label>Artwork<select id="slotArt"></select></label><label>Tone<select id="slotTone"></select></label></div>
+      <div class="alert-print" id="slotPreview"></div>
+      <button id="saveSlot" class="s-btn primary">Save tab</button>
+      <button id="testPair" class="s-btn">Test two tabs</button>
+      <p id="slotFeedback" role="status"></p>
+    </div>
+  </aside>
+</div>
+<script src="src/renderer/inbox.js"></script>
 <script src="src/renderer/landscape.js"></script>
 <script src="src/renderer/orion.js"></script>
 <script src="src/renderer/shell.js"></script>

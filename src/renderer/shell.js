@@ -8,7 +8,7 @@ function refreshSearch() {
 
 // Native page views are drawn above HTML. Watch all modal boundaries so a
 // resize or a focus event cannot put the page over a permission or PIN prompt.
-const overlays = ['loadFailure','settingsView','privacyPanel','tabContextMenu','focusBlurOverlay','pinOverlay',
+const overlays = ['inboxShade','loadFailure','settingsView','privacyPanel','tabContextMenu','focusBlurOverlay','pinOverlay',
   'newProfileOverlay','unlockHiddenOverlay','screenshotPreview','screenshotOverlay'];
 function overlayOpen() {
   return overlays.some(id => document.getElementById(id)?.getClientRects().length);
@@ -155,6 +155,7 @@ function initAlerts() {
   });
   phantom.privateAlerts.onClick(id => {
     if (lockScreenMode || !tabs.has(id) || $('#pinOverlay').classList.contains('show')) return;
+    closeInboxPanel();
     closeSettings();
     closeAllPopovers();
     activateTab(id);
@@ -164,7 +165,7 @@ function initAlerts() {
 function initShell() {
   drawRange();
   const sync = new MutationObserver(() => {
-    $('.app').inert = $('#pinOverlay').classList.contains('show');
+    $('.app').inert = !$('#inboxShade').hidden || $('#pinOverlay').classList.contains('show');
     if (overlayOpen()) hideAllTabViews();
     else if (activeTab()?.url && hasBridge) phantom.tabViews.show(activeTabId,getContentBounds());
   });

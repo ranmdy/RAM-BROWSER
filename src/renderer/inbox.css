@@ -1,0 +1,43 @@
+#inboxShade {position:fixed;inset:0;z-index:450;display:flex;justify-content:flex-end;background:#08121b52}
+#inboxPanel {width:min(428px,100%);height:100%;background:var(--bg);box-shadow:-5px 0 35px #07101540;border-left:1px solid var(--glass-border);display:flex;flex-direction:column;padding:24px 22px 14px}
+#inboxPanel header,#inboxTools {display:flex;align-items:center;gap:14px}
+#inboxPanel h2 {font-size:21px;font-weight:600;letter-spacing:-.6px;flex:1}
+#closeInbox {font-size:22px;color:var(--text-2);width:30px;border-radius:8px}
+#inboxPanel nav {display:flex;gap:20px;margin:16px 0 12px;border-bottom:1px solid var(--glass-border)}
+#inboxPanel nav button {font-weight:550;color:var(--text-3);padding:8px 0;border-bottom:2px solid transparent}
+#inboxPanel nav button[aria-pressed=true] {color:var(--accent);border-color:currentColor}
+#inboxPanel p,#slotFeedback {font-size:12px;color:var(--text-3);line-height:1.5;margin:8px 0}
+#slotFeedback {margin-left:10px;color:var(--accent)}
+#inboxTools {font-size:12px;color:var(--accent);margin:4px 0 12px}
+#inboxStatus {margin-right:auto;color:var(--text-2)}
+#inboxTools button:disabled {opacity:.45;cursor:default}
+#historyView {min-height:0;display:flex;flex:1;flex-direction:column}
+#inboxList,#editorView {min-height:0;overflow-y:auto;scrollbar-width:thin}
+#inboxList {flex:1}
+.inbox-row {display:grid;width:100%;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;text-align:left;align-items:start;padding:15px 6px;border-bottom:1px solid var(--glass-border)}
+.inbox-row:hover,#closeInbox:hover {background:var(--hover)}
+.inbox-row img {width:42px;height:46px;object-fit:cover;border-radius:10px}
+.inbox-row>span {display:grid;overflow-wrap:anywhere;gap:4px;line-height:1.35;color:var(--text-2)}
+.inbox-row b {color:var(--text-3);font-size:12px;font-weight:550}
+.inbox-row.unread b {color:var(--accent)}
+.inbox-row.unread b:before {content:"";display:inline-block;border-radius:50%;width:6px;height:6px;background:currentColor;margin:0 7px 2px 0}
+.inbox-row strong {font-weight:600;color:var(--text)}
+.inbox-row time {font-size:11px;color:var(--text-3)}
+#editorView label {display:grid;gap:7px;margin-top:14px;font-weight:550}
+#editorView .history-check {display:flex;align-items:center;accent-color:var(--accent)}
+#editorView hr {border:none;border-top:1px solid var(--glass-border);margin:18px 0}
+#editorView select,#slotName {font:inherit;font-weight:400;padding:9px;color:var(--text);border-radius:7px;background:var(--surface);border:1px solid var(--glass-border)}
+#slotPair {display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#slotPreview {height:100px;margin:18px 0}
+#slotPreview .alert-copy {max-width:72%;overflow-wrap:anywhere}
+#slotPreview strong {font-size:15px}
+#inboxCount {position:absolute;top:-3px;right:-4px;font-size:10px;line-height:16px;min-width:16px;padding:0 3px;background:var(--accent);color:var(--bg);font-weight:650;border-radius:10px}
+.tab.account-tab.named-tab {min-width:82px;max-width:150px}
+.tab.account-tab.named-tab .discord-container {display:block;max-width:80%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.tab.account-tab.named-tab[data-alert] {box-shadow:inset 0 2px var(--red)}
+.discord-workspace #addressContainer {text-transform:none;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (prefers-reduced-motion:no-preference) { #inboxPanel {animation:openDrawer .16s var(--ease)} }
+@keyframes openDrawer {from {transform:translateX(30px);opacity:.5}}
+body[data-window-number] .tab.account-tab {max-width:180px}
+#testPair {margin-left:8px}
+#slotFeedback {margin-left:0}

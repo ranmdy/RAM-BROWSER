@@ -82,9 +82,22 @@ The packaged Mac app detected four running Orion instances. In a temporary RAM p
 
 Four packaged tests with sample sites covered selection and discard, a new persistent destination, preserving the original active profile, checklist recovery after restart, same-container storage reuse, deferred page loads, PIN lock, container wipe, list removal and Panic. Unit tests checked address filtering, encrypted storage, rekeying and isolation. [Sample preview](docs/assets/ram-orion-preview.png).
 
+### Discord workspace verification
+
+On an Apple Silicon Mac with 16 GiB of memory, both layouts loaded 20 signed-out Discord pages with distinct persistent sessions. The table shows the sum of macOS `top` process memory for RAM Discord and its children. Each layout used a fresh temporary profile. Sampling began 12 seconds after the twentieth page registered. These five readings per layout describe one run with background throttling disabled on Discord pages. The test excluded calls, signed-in feeds and attachments. The split layout added three browser interface processes.
+
+| Layout | Processes | Range (MiB) | Median (MiB) |
+| --- | ---: | ---: | ---: |
+| One window, twenty tabs | 26 | 4,245–4,541 | 4,385 |
+| Four windows, five tabs each | 29 | 4,868–5,072 | 4,918 |
+
+A separate Electron check ran twenty offline pages in a minimized window for 65 seconds with no Playwright focus emulation. All twenty pages reported visible and unfocused, each recorded at least 259 ticks at a target interval of 250 ms, and all twenty synthetic notifications reached the mocked native delivery layer before restoring the window. The largest timer gap was 450 ms. This checks page scheduling during minimization. Sleep, long-term Discord connections and network recovery remain outside this test.
+
+Each layout retained 20 out of 20 simulated page requests in the shared inbox. Separate two-alert demonstrations used real illustrated panels and native Mac notifications with simulated page content. Notification Center still contained both matching labels after the illustrated cards expired. These are sample cards from [Window 1](docs/assets/ram-discord-window-1.png) and [Window 4](docs/assets/ram-discord-window-4.png). A click from the first window opened the originating tab in the fourth. The PIN test checked private notifications and denied inbox access while locked, then restored all four windows after a restart. Actual Discord delivery depends on account and channel settings.
+
 ### Local verification
 
-- 136 unit tests and 65 Electron end-to-end tests passed. The 21 privacy, device and storage tests also passed against the packaged arm64 app using Chromium’s mock keychain in a scratch profile. The first packaged launch timed out before the switch to an isolated test keychain. Real Keychain access with a stable Developer ID remains a release check.
+- 139 unit tests and 66 Electron end-to-end tests passed. The 21 privacy, device and storage tests also passed against the packaged arm64 app using Chromium’s mock keychain in a scratch profile. The first packaged launch timed out before the switch to an isolated test keychain. Real Keychain access with a stable Developer ID remains a release check.
 - The regular browser opened four isolated Discord tabs and reused them on a second request. In the packaged RAM Discord build, 20 simulated pages kept separate sample values through a restart and each issued a desktop notification. The test also checked inactive tab indicators, clearing one session and Panic. It did not test 20 authenticated accounts.
 - All 15 Discord notification tests passed in the packaged arm64 app with a local simulated Discord page. They covered profile isolation, revocation, PIN privacy, the CyberGhost lock policy, settings persistence, notification permission changes, native and illustrated silent alerts, and two consecutive page requests. A badge change by itself produced no card or sound in locked and unlocked tests.
 - With previews enabled, a page notification supplied [a sender preview](docs/assets/ram-discord-preview.png). A request without text could show [the current total](docs/assets/ram-discord-count.png). PIN lock cleared the illustrated preview. The native banner omitted private text.

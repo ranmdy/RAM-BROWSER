@@ -82,11 +82,23 @@ The artwork and sound assets ship with the project. To regenerate them, run `nod
 
 In regular RAM, **File → Open Four Discord Tabs** opens or reuses one tab in each of Default, Work, Social and Research. These tabs use the current profile’s storage and notification preferences.
 
-The separate **RAM Discord** build for Apple Silicon opens 20 independent sessions in one window. D1–D5, W1–W5, S1–S5 and R1–R5 are four color groups. Even tabs in the same group have separate site storage. Sign in to one account per tab and enable desktop notifications in Discord for each account. Keep those tabs open. **File → Open 20 Discord Tabs** restores missing sessions without duplicating open Discord tabs. Twenty running pages can use substantial memory.
+The separate **RAM Discord** build for Apple Silicon starts with 20 independent sessions in one window. D1–D5, W1–W5, S1–S5 and R1–R5 are four color groups. Even tabs in the same group have separate site storage. Sign in to one account per tab and enable desktop notifications in Discord for each account. Keep those tabs open. **File → Open 20 Discord Tabs** restores missing sessions without duplicating open Discord tabs. Twenty running pages can use substantial memory.
 
 The initial Discord profile keeps eligible sign-ins in `~/Library/Application Support/RAM Discord` and enables alerts with unlocked previews. Discord can still expire a session. There is no initial PIN, timer or wipe on quit. To get alerts behind the PIN screen, set a PIN and enable **Allow alerts while RAM is locked**. Panic and full wipes clear the sessions. Your regular RAM profile has separate storage.
 
-A red dot marks a background tab that received an alert while unlocked. Selecting it clears the dot. An illustrated preview identifies the session, and clicking the card opens its tab. Rapid events can share a card and chime. Discord decides whether to send each notification.
+RAM Discord keeps loaded Discord tabs running in the background while the Mac is awake. It disables [Electron timer throttling](https://www.electronjs.org/docs/latest/api/web-contents#contentssetbackgroundthrottlingallowed) on those pages. This can increase power use and keep Discord’s page visibility state at “visible” while minimized. Discord still decides when to send an alert. RAM does not simulate input, force refreshes or prevent sleep. A PIN lock with locked alerts off, a lost connection, an expired login or a system interruption can stop updates.
+
+### Window layout and tab alerts
+
+Open the inbox icon next to the address bar and choose **Tab settings**. Select **One window · 20 tabs** or **Four windows · 5 tabs each**, then quit and reopen RAM Discord. Both layouts use the same storage for each account. Keep tab restore enabled. The four windows use the D, W, S and R groups in that order. Each group has five independent Discord pages. Closing a window stops alerts from those pages.
+
+Right-click a tab and choose **Customize tab alerts…** to set its name, artwork and tone. Select **Save tab**. These choices follow the account slot across restarts. Use different names for different slots. **Test two tabs** sends samples for the selected tab and another open tab, preferring a different window. Both pages must finish loading with alerts enabled. You can test while signed out.
+
+The illustrated pop-ups show up to three cards together. Simultaneous alerts share one chime. The inbox holds the last 100 alerts across windows in memory, including alerts that arrived after the three cards filled up. Choose an entry to return to its open tab. A dot marks a background tab until you select it. **Mark all read** keeps the list. **Clear** clears the inbox and the app’s current desktop notifications. The inbox clears on quit, profile changes, wipes and disabling alerts.
+
+With **Keep a copy in Mac Notification Center** on, RAM Discord sends a silent copy alongside each illustrated alert. The copy shows only a window number and tab label. Use non-sensitive labels. Earlier labels can remain visible after locking. New alerts received while locked omit both labels and message text. The inbox can identify their tab again after unlock. macOS can also display a second banner. In [Mac notification settings](https://support.apple.com/guide/mac-help/change-notifications-settings-mh40583/mac), keep Notification Center enabled for RAM Discord and turn off desktop banners if you only want RAM’s illustrated cards. The system can group or limit notifications.
+
+Discord decides whether to send each notification. Neither window layout can guarantee delivery from every account.
 
 ## Private Discord alerts
 
@@ -153,8 +165,10 @@ To build and test the dedicated workspace on Apple Silicon, run the following wi
 ```sh
 npm run pack:discord
 RAM_DISCORD_EXE="$PWD/dist/discord-workspace/mac-arm64/RAM Discord.app/Contents/MacOS/RAM Discord" \
-  npm run test:e2e -- discord-tabs.e2e.js --reporter=list
+  npm run test:e2e -- discord-tabs.e2e.js discord-inbox.e2e.js --reporter=list
 ```
+
+Run `npx electron scripts/check-discord-idle.js` for the optional 65-second minimized timer test. Only use `RAM_ALERT_DEMO=1` for a visible, audible demonstration in the installed runtime. The demo uses synthetic page content and real macOS notifications.
 
 ### macOS release workflow
 

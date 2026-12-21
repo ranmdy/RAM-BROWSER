@@ -43,7 +43,7 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
       used = false;
     }
   }
-  function show({ focus, failed, style, details, silent = false, test = false }) {
+  function show({ focus, failed, style, details, silent = false, test = false, stack = false, companion = false }) {
     const illustrated = desktop?.available(style);
     if (!illustrated && !Notification.isSupported()) return false;
     // Bound native popup spam from a runaway page. No message IDs or content
@@ -55,14 +55,19 @@ function createPrivateAlerts({ Notification, desktop, platform = process.platfor
     let item;
     try {
       const body = test ? 'This is a test notification.' : message;
-      if (illustrated) return desktop.show({style,body,details,focus,failed,silent});
+      if (illustrated) {
+        const shown = desktop.show({style,body,details,focus,failed,silent,stack,companion});
+        if (!companion || !Notification.isSupported()) return shown;
+        silent = true;
+      }
       const appearance = notificationStyle(style,platform);
       if (silent) delete appearance.sound;
       item = new Notification({
-        title:details ? 'Discord' : 'RAM Browser', body:details?.total || body,
+        title:details ? 'Discord' : 'RAM Browser',
+        body:stack ? (details?.source || body) : (details?.total || body),
         groupId, silent, ...appearance
       });
-      if (pending.size >= 50) {
+      if (pending.size >= (stack ? 100 : 50)) {
         const oldest = pending.values().next().value;
         pending.delete(oldest);
         oldest.close();

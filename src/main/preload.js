@@ -8,6 +8,15 @@ contextBridge.exposeInMainWorld('phantom', {
     preview: text => ipcRenderer.invoke('orion:preview',text),
     manage: request => ipcRenderer.invoke('orion:manage',request)
   },
+  discord: {
+    workspace: () => ipcRenderer.invoke('discord:workspace'),
+    configure: value => ipcRenderer.invoke('discord:configure',value),
+    testPair: id => ipcRenderer.invoke('discord:test-pair',id),
+    inbox: (action,id) => ipcRenderer.invoke('discord:inbox',action,id),
+    onChange: cb => ipcRenderer.on('discord:workspace-changed',()=>cb()),
+    onInbox: cb => ipcRenderer.on('discord:inbox-changed',(_e,count)=>cb(count)),
+    onUnlock: cb => ipcRenderer.on('discord:unlocked',()=>cb())
+  },
   privateAlerts: {
     get: () => ipcRenderer.invoke('private-alert:get'),
     set: value => ipcRenderer.invoke('private-alert:set', value),

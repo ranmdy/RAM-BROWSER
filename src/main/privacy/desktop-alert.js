@@ -9,6 +9,28 @@ const {resolveStyle, notificationStyle} = require('./alert-styles');
 // browsing session or access to profile data. Unlocked previews are
 // plain text only and are discarded when the card closes.
 function createDesktopAlert() {
+  // One panel for regular profiles. In the Discord workspace show up to
+  // three sources at once, with one audible tone in a simultaneous burst.
+  const panels = Array.from({length:3},(_,i)=>createPanel(i));
+  let lastTone = 0;
+  function clear() { for (const panel of panels) panel.clear(); lastTone=0; }
+  function watch(onLock) {
+    panels[0].watch(locked=>{clear(); onLock(locked);});
+    powerMonitor.on('suspend',clear);
+  }
+  function show(request) {
+    if (!request.stack) return panels[0].show(request);
+    const now = Date.now();
+    const panel = panels.find(p=>p.idle());
+    if (!panel) return true; // Overflow is still in the shared inbox.
+    const silent = request.silent || now-lastTone<3000;
+    if (!silent) lastTone=now;
+    return panel.show({...request,silent});
+  }
+  return {clear,watch,show,available:panels[0].available,locked:panels[0].locked};
+}
+
+function createPanel(position) {
   let active = null;
   let screenLocked = false;
   let repeat = null;
@@ -30,7 +52,7 @@ function createDesktopAlert() {
   function available(style) {
     return process.platform === 'darwin' && style?.illustrated && !locked();
   }
-  function show({style, body, details, focus, failed, silent = false}) {
+  function show({style, body, details, focus, failed, silent = false, companion = false}) {
     // Coalesce bursts without cutting off the first chime. A click
     // still targets the most recent matching tab.
     if (active && repeat?.({style,body,details,focus,failed,silent})) return true;
@@ -38,7 +60,7 @@ function createDesktopAlert() {
     const {workArea} = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const width = Math.min(420, workArea.width-24);
     const win = new BrowserWindow({
-      width, height:134, x:workArea.x+workArea.width-width-10, y:workArea.y+8,
+      width, height:134, x:workArea.x+workArea.width-width-10, y:workArea.y+8+position*128+(companion ? 108 : 0),
       show:false, frame:false, transparent:true, backgroundColor:'#00000000',
       focusable:false, fullscreenable:false, resizable:false, movable:false,
       minimizable:false, maximizable:false, skipTaskbar:true, hasShadow:false,
@@ -100,6 +122,6 @@ function createDesktopAlert() {
     }).catch(fail);
     return true;
   }
-  return {clear,available,watch,show,locked};
+  return {clear,available,watch,show,locked,idle:()=>!active};
 }
 module.exports = {createDesktopAlert};

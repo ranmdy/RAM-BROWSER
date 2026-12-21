@@ -316,6 +316,7 @@ async function submitPin() {
       const { result: r, error } = await window.phantom.security.unlock(currentProfile?.uuid, pin);
       if (r === 'valid' || r === 'decoy') {
         lockScreenMode = false;
+        if (discordSlots.size) await refreshWorkspace();
         $('#lockedAlert').hidden = true;
         $('#pinOverlay').classList.remove('show');
         hideFocusBlur();
@@ -609,7 +610,10 @@ function openDiscordTabs() {
   const blank = tabs.size===1 && !activeTab()?.url ? activeTab() : null;
   closeSettings();
   closeAllPopovers();
-  const opened = (discordSlots.size ? [...discordSlots.keys()] : discordContainers).map(container=>{
+  const targets = discordSlots.size ? [...discordSlots.keys()] : discordContainers;
+  const index=workspace?.index;
+  const ids=workspace?.divided && index!=null ? targets.slice(index*5,index*5+5) : targets;
+  const opened = ids.map(container=>{
     const existing = [...tabs.values()].find(t=>t.container===container && isDiscordTab(t));
     if (existing?.deferred && !existing.pendingStart) navigateTab(existing,existing.url,false);
     return existing || createTab({url:'https://discord.com/app',container,active:false});
@@ -651,7 +655,8 @@ function renderTab(tab) {
     tab.el.title = label+' · '+tab.title;
     const badge = document.createElement('span');
     badge.className = 'discord-container';
-    badge.textContent = slot?.short || label;
+    badge.textContent = slot?.name || slot?.short || label;
+    if (slot?.name) tab.el.classList.add('named-tab');
     badge.style.setProperty('--tint','var(--c-'+group+')');
     if (slot) tab.el.setAttribute('aria-label',tab.el.title);
     tab.el.replaceChildren(badge,ttl,cls2);
@@ -663,6 +668,7 @@ let _ctxTabId = null;
 
 function showTabContextMenu(tabId, x, y) {
   _ctxTabId = tabId;
+  $('#ctxCustomize').hidden = !workspace || !discordSlots.has(tabs.get(tabId)?.container);
   const tab = tabs.get(tabId);
   const lbl = $('#ctxForgetLabel'); if (lbl && tab) lbl.textContent = tab.excludeFromRestore ? 'On' : 'Off';
   const menu = $('#tabContextMenu');
@@ -798,7 +804,9 @@ if (hasBridge) {
 function updateToolbarForTab(tab) {
   $('#discordBell').hidden = tab.container === 'finance' || !tab.url?.startsWith('https://discord.com/');
   const ui = $('#urlInput'); if (ui && document.activeElement !== ui) ui.value = tab.url || '';
-  $('#addressContainer').textContent = slotFor(tab)?.label || (tab.container === 'default' ? '' : tab.container);
+  const slot=slotFor(tab);
+  const windowName=workspace?.divided && workspace.index!=null ? 'W'+(workspace.index+1)+' · ' : '';
+  $('#addressContainer').textContent = slot ? windowName+slot.label : (tab.container === 'default' ? '' : tab.container);
   $('#addressContainer').style.color = 'var(--c-'+(slotFor(tab)?.group || tab.container)+')';
   $$('#spaces button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.space===tab.container)));
   $('#loadFailure').hidden = !tab.failed;
@@ -1699,7 +1707,7 @@ async function startBrowsing() {
   if (hasBridge) {
     for (const slot of await phantom.tabs.discordSlots()) discordSlots.set(slot.id,slot);
     if (discordSlots.size) {
-      document.title = 'RAM Discord';
+      await initInbox();
       document.body.classList.add('discord-workspace');
       $('#ctxWipeContainer').textContent = 'Wipe this session';
     }
@@ -1710,7 +1718,7 @@ async function startBrowsing() {
   await initSettings();
   await loadProfiles();
   initWipe();
-  if (currentProfile?.hasPin) {
+  if (currentProfile?.hasPin && !workspace) {
     lockScreenMode = true;
     preparePinOverlay(currentProfile.pinLength);
     $('#pinOverlay').classList.add('show');

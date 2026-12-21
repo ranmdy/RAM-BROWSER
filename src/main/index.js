@@ -228,6 +228,57 @@ const alertTabs = new Map();
 let alertDefault = defaultStyle();
 let alertPrefs = {enabled:false, locked:false, previews:true, toneForSilent:true, illustrated:canIllustrate, ...alertDefault};
 let retainedRoute = false;
+let workspacePrefs = discord.preferences();
+let workspaceParts = null;
+// A launch preference can be applied only after the profile is unlocked.
+let launchLayout = discordWorkspace && process.argv.find(arg=>/^--discord-layout=(one|four)$/.test(arg));
+const inbox = discord.createInbox();
+function inboxChanged() {
+  if (discordWorkspace) sendGlobalProfileWindows('discord:inbox-changed',
+    isScreenLocked || desktop.locked() || !profileSessionReady() ? null : inbox.unread());
+}
+function clearInbox() {
+  inbox.clear();
+  inboxChanged();
+}
+function workspaceState(ws) {
+  if (!discordWorkspace || !alertState(ws).writable || desktop.locked()) return null;
+  return {...workspacePrefs,owner:activeProfileUuid,index:ws.part,
+    divided:workspaceParts?.length===4,unread:inbox.unread()};
+}
+handle('discord:workspace',e=>workspaceState(winStateFor(e.sender)));
+handle('discord:configure',(e,value)=>pinGuard.queue(async()=>{
+  const ws = winStateFor(e.sender);
+  const valid = ()=>workspaceState(ws) && value?.owner===activeProfileUuid && !ws.win.isDestroyed();
+  if (!valid()) return null;
+  const key = activeProfileKey;
+  const stored = await profileManager.readPrefs(value.owner,key);
+  if (!valid() || !Object.keys(stored).length) return null;
+  const next = {...workspacePrefs};
+  if (typeof value.split==='boolean') next.split=value.split;
+  if (typeof value.macHistory==='boolean') next.macHistory=value.macHistory;
+  if (discord.slots.some(s=>s.id===value.id)) {
+    next.labels={...next.labels,[value.id]:value};
+  }
+  const clean=discord.preferences(next);
+  await profileManager.writePrefs(value.owner,{...stored,workspace:clean},key);
+  if (value.owner!==activeProfileUuid) return null;
+  if (workspacePrefs.macHistory && !clean.macHistory) alerts.clear();
+  workspacePrefs=clean;
+  sendGlobalProfileWindows('discord:workspace-changed');
+  return workspaceState(ws);
+}));
+handle('discord:inbox',(e,action,id)=>{
+  if (!workspaceState(winStateFor(e.sender))) return null;
+  if (action==='open') {
+    const ok=inbox.open(id);
+    inboxChanged();
+    return ok;
+  }
+  if (action==='read') { inbox.read(); inboxChanged(); }
+  if (action==='clear') { alerts.clear(); clearInbox(); }
+  return inbox.list();
+});
 
 function profileSessionReady() {
   return !!activeProfileKey && !activeProfileIsDecoy && !profileSwitchInProgress &&
@@ -247,6 +298,7 @@ function alertState(ws) {
   };
 }
 function notifyAlertPrefs() {
+  if (discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
   for (const ws of windows.values()) {
     if (!ws.win.isDestroyed()) ws.win.webContents.send('private-alert:changed', alertState(ws));
   }
@@ -287,6 +339,7 @@ function forgetAlertTab(wc) {
   }
 }
 function resetAlerts() {
+  clearInbox();
   alerts.clear();
   setPreviewMode(false,false);
   alertTabs.clear();
@@ -311,6 +364,26 @@ ipcMain.on('private-alert:signal', (e,payload) => {
   // The account-wide unread badge cannot tell us which channel changed.
   showDiscordAlert(tab,e.sender,registration,payload);
 });
+// Exercise two real tab registrations without interacting with Discord or
+// running page scripts. The renderer cannot supply notification content.
+handle('discord:test-pair',(e,id)=>{
+  if (!workspaceState(winStateFor(e.sender)) || !alertPrefs.enabled) return false;
+  const targets = new Map();
+  for (const [wc,registration] of alertTabs) {
+    const tab = eligibleDiscordTab(wc);
+    if (!tab || registration.frame!==wc.mainFrame) continue;
+    const slot = discord.slots.find(s=>tab.ws.partitions.get(s.id)===tab.ws.tabViews.get(tab.tabId).__ramPartition);
+    if (slot) targets.set(slot.id,{tab,wc,registration});
+  }
+  const first=targets.get(id);
+  if (!first || targets.size<2) return false;
+  const second=[...targets.values()].find(t=>t.tab.ws!==first.tab.ws) ||
+    [...targets.values()].find(t=>t!==first);
+  for (const [index,t] of [first,second].entries()) {
+    showDiscordAlert(t.tab,t.wc,t.registration,{title:'Test alert '+(index+1),body:'Sample notification from RAM Discord.'});
+  }
+  return true;
+});
 function showDiscordAlert(tab, wc, registration, payload) {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
@@ -319,21 +392,34 @@ function showDiscordAlert(tab, wc, registration, payload) {
   if (previews && !details) return;
   const illustrated = desktop.available(alertPrefs);
   const slot = discordWorkspace && discord.slots.find(s=>ws.partitions.get(s.id)===ws.tabViews.get(tabId)?.__ramPartition);
-  if (slot && details) details.source = 'Discord · '+slot.label;
+  const custom = slot && workspacePrefs.labels[slot.id];
+  const style = slot && previews ? {...alertPrefs,...resolveStyle(custom,alertPrefs)} : alertPrefs;
+  const windowNumber = workspaceParts?.length===4 && ws.part!==null ? ws.part+1 : 1;
+  const source = slot ? 'Window '+windowNumber+' · '+(custom?.name || slot.short) : '';
+  if (slot && details) details.source = source;
+  const open = () => {
+    if (!valid() || ws.win.isDestroyed()) return false;
+    if (ws.win.isMinimized()) ws.win.restore();
+    ws.win.show();
+    ws.win.focus();
+    if (!isScreenLocked) ws.win.webContents.send('private-alert:open',tabId);
+    return true;
+  };
+  const entry = slot && inbox.add({
+    source,art:style.art,heading:details?.heading || 'Private notification',detail:details?.detail || ''
+  },open);
+  if (entry) inboxChanged();
   ws.win.webContents.send('private-alert:event',{
     tabId:slot && !isScreenLocked ? tabId : undefined,
-    art:alertPrefs.art,desktop:illustrated,details:illustrated ? null : details
+    art:style.art,desktop:illustrated,details:illustrated ? null : details
   });
   alerts.show({
-    // Discord can play its own ping and mark the desktop request silent.
-    // The profile tone applies only after Discord has opted to notify.
-    style:alertPrefs, details, silent:payload?.silent === true && !alertPrefs.toneForSilent,
+    style, details, silent:payload?.silent === true && !alertPrefs.toneForSilent,
+    stack:!!slot, companion:!!slot && workspacePrefs.macHistory,
     focus() {
-      if (!valid()) return;
-      if (ws.win.isMinimized()) ws.win.restore();
-      ws.win.show();
-      ws.win.focus();
-      if (!isScreenLocked) ws.win.webContents.send('private-alert:open',tabId);
+      if (!entry || isScreenLocked) return open();
+      inbox.open(entry.id);
+      inboxChanged();
     },
     failed() {
       if (valid() && !isScreenLocked) ws.win.webContents.send('private-alert:event',{failed:true});
@@ -369,7 +455,8 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
     if (!prefs.enabled && (alertPrefs.enabled || value.reset)) resetAlerts();
     const activating = prefs.enabled && !alertPrefs.enabled;
     if (prefs.illustrated !== alertPrefs.illustrated || prefs.previews !== alertPrefs.previews) {
-      desktop.clear();
+      alerts.clear();
+      if (!prefs.previews) clearInbox();
       sendGlobalProfileWindows('private-alert:event',{clear:true});
     }
     alertPrefs = prefs;
@@ -661,6 +748,7 @@ async function parkPartition(partition) {
 // A PIN-protected profile starts without a decryption key. Wiping its
 // saved tabs must still work before the first unlock.
 async function clearActiveSnapshot() {
+  if (workspaceParts) for (const part of workspaceParts) part.tabs=[];
   if (tabSnapshotManager) return tabSnapshotManager.clear();
   if (activeProfileUuid) await clearSnapshotFiles(profileManager.profileDir(activeProfileUuid));
 }
@@ -709,6 +797,13 @@ async function activateProfile(profile, key) {
   activeProfileUuid = profile.uuid;
   pendingQuitWipes.delete(activeProfileUuid);
   activeProfileKey = key || null;
+  workspacePrefs=discord.preferences(prefs.workspace);
+  if (launchLayout && key && !profile.hidden && !activeProfileIsDecoy && Object.keys(prefs).length) {
+    workspacePrefs.split=launchLayout.endsWith('=four');
+    await profileManager.writePrefs(profile.uuid,{...prefs,workspace:workspacePrefs},key);
+    launchLayout=null;
+  }
+  workspaceParts=null;
   alertDefault = defaultStyle(styleIndex);
   alertPrefs = {
     ...resolveStyle(prefs.privateAlerts,alertDefault),
@@ -820,7 +915,7 @@ function hardenGuestWebContents(contents, ownerWin = null) {
  *   window. Only PIN-less, non-hidden profiles may be opened this way
  *   (opening via menu must never bypass PIN verification).
  */
-async function createBrowserWindow(profile = null) {
+async function createBrowserWindow(profile = null, part = null) {
   const isPrimary = !profile && !mainWindow;
 
   // Partition set for this window. Profile windows get namespaced partitions,
@@ -865,6 +960,7 @@ async function createBrowserWindow(profile = null) {
   });
 
   const winState = {
+    part:discordWorkspace && isPrimary && part===null ? 0 : part,
     win,
     profile: profile ? { uuid: profile.uuid, name: profile.name, color: profile.color } : null,
     partitions: winPartitions,
@@ -872,6 +968,10 @@ async function createBrowserWindow(profile = null) {
   };
   windows.set(win.id, winState);
   if (isPrimary) mainWindow = win;
+  if (part!==null && mainWindow && !mainWindow.isDestroyed()) {
+    const [x,y] = mainWindow.getPosition();
+    win.setPosition(x+part*24,y+part*24);
+  }
 
   win.webContents.on('will-navigate', event => event.preventDefault());
   win.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -971,6 +1071,7 @@ async function createBrowserWindow(profile = null) {
       });
     }
     if (win === mainWindow) mainWindow = null;
+    if (discordWorkspace && ![...windows.values()].some(w=>w.part!==null)) workspaceParts=null;
   });
 
   win.loadFile(path.join(__dirname, '../../phantom-browser-ui.html'));
@@ -1005,14 +1106,18 @@ function resolvePartitionFor(ws, partition) {
   return ws.partitions.get(container) || ws.partitions.get('default');
 }
 
-function getOrCreateTabView(ws, tabId, partition) {
+function getOrCreateTabView(ws, tabId, partition, initialURL) {
   if (ws.tabViews.has(tabId)) return ws.tabViews.get(tabId);
 
   const resolvedPartition = resolvePartitionFor(ws, partition);
   const sendWin = (ch, payload) => { if (!ws.win.isDestroyed()) ws.win.webContents.send(ch, payload); };
+  // Keep the dedicated Discord documents running even when detached or
+  // minimized. Never synthesize focus or reload a page to keep it alive.
+  const liveAccount = discordWorkspace && !ws.profile && resolvedPartition!==ws.partitions.get('finance');
   const view = new WebContentsView({
     webPreferences: {
       partition: resolvedPartition,
+      backgroundThrottling: !(liveAccount && isDiscord(initialURL)),
       sandbox: true,
       preload: path.join(__dirname, 'tab-preload.js'),
       nodeIntegration: false,
@@ -1042,6 +1147,9 @@ function getOrCreateTabView(ws, tabId, partition) {
   });
 
   view.webContents.on('did-navigate', (_e, url, status) => {
+    if (liveAccount && wc.getBackgroundThrottling()===isDiscord(url)) {
+      wc.setBackgroundThrottling(!isDiscord(url));
+    }
     if (discordWorkspace) view.discordLoaded = status >= 200 && status < 300 && isDiscord(url);
     sendWin('tabview:navigated', {
       tabId, url,
@@ -1177,7 +1285,7 @@ handle('tabview:navigate', (e, { tabId, url, partition }) => {
   if (existing && partition && existing.__ramPartition !== resolvePartitionFor(ws, partition)) {
     destroyTabView(ws, tabId);
   }
-  const view = getOrCreateTabView(ws, tabId, partition);
+  const view = getOrCreateTabView(ws, tabId, partition, url);
   view.webContents.loadURL(url).catch(() => {});
 });
 
@@ -1283,7 +1391,18 @@ function buildAppMenu(profiles = []) {
       label: 'File',
       submenu: [
         { label: 'New Tab', accelerator: 'CommandOrControl+T', click: () => send('menu:new-tab') },
-        { label: discordWorkspace ? 'Open 20 Discord Tabs' : 'Open Four Discord Tabs', click: () => send('menu:discord-tabs') },
+        { label: discordWorkspace ? 'Open 20 Discord Tabs' : 'Open Four Discord Tabs', click: () => {
+          if (workspaceParts?.length!==4) return send('menu:discord-tabs');
+          if (isScreenLocked || !profileSessionReady()) return;
+          workspaceParts.forEach((part,i)=>{
+            const existing=[...windows.values()].find(w=>w.part===i);
+            if (existing) existing.win.webContents.send('menu:discord-tabs');
+            else {
+              if (!part.tabs.length) part.tabs=discord.initialTabs().slice(i*5,i*5+5);
+              createBrowserWindow(null,i);
+            }
+          });
+        } },
         { label: 'New Window', accelerator: 'CommandOrControl+N', click: () => { createBrowserWindow(null).catch(() => {}); } },
         {
           label: 'New Profile Window',
@@ -1358,6 +1477,8 @@ app.whenReady().then(async () => {
   desktop.watch(locked=>{
     setPreviewMode(!locked && canPreviewAlerts());
     if (locked) sendGlobalProfileWindows('private-alert:event',{clear:true});
+    inboxChanged();
+    if (!locked && discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
   });
   // 0a. Set custom minimal menu bar (rebuilt with profiles after init below)
   buildAppMenu();
@@ -1399,15 +1520,15 @@ app.whenReady().then(async () => {
   if (discordWorkspace && process.argv.includes('--discord-startup-summary')) {
     let checks = 0;
     const timer = setInterval(()=>{
-      const views = windows.get(mainWindow?.id)?.tabViews;
-      if (!views || ++checks > 60) { clearInterval(timer); return; }
+      const shells = [...windows.values()].filter(w=>w.part!==null);
+      if (!shells.length || ++checks > 100) { clearInterval(timer); return; }
       const loaded = new Set();
-      for (const view of views.values()) {
+      for (const ws of shells) for (const view of ws.tabViews.values()) {
         const wc = view.webContents;
         if (view.discordLoaded && !wc.isDestroyed() && !wc.isLoadingMainFrame() && isDiscord(wc.getURL()) &&
             alertTabs.has(wc) && wc.session.isPersistent()) loaded.add(wc.session);
       }
-      console.info('RAM Discord startup · persistent Discord sessions ready · '+loaded.size);
+      console.info('RAM Discord startup · '+shells.length+' windows · persistent Discord sessions ready · '+loaded.size);
       if (loaded.size===discord.slots.length) clearInterval(timer);
     },2000);
   }
@@ -1447,6 +1568,7 @@ app.whenReady().then(async () => {
     notificationQueue.length = 0;
     if (reportResetOnWipe) resetPrivacyReport();
     broadcast('wipe:done');
+    if (discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
   });
   wipeEngine.on('wipe-failed', () => {
     resetting = false;
@@ -1700,7 +1822,10 @@ function performPanic() {
       closeProfileWindows();
       sendGlobalProfileWindows('privacy:panic-triggered');
     }
-  })().finally(() => { panicPromise = null; });
+  })().finally(() => {
+    panicPromise = null;
+    if (discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
+  });
   return panicPromise;
 }
 
@@ -1738,6 +1863,10 @@ handle('wipe:container', async (e, { container }) => {
       if (state.partitions.get(container) === partition) state.win.webContents.send('session:container-cleared',container);
     }
     alerts.clear();
+    clearInbox();
+    if (workspaceParts && !ws.profile) for (const part of workspaceParts) {
+      part.tabs=part.tabs.filter(tab=>tab.container!==container);
+    }
     sendGlobalProfileWindows('private-alert:event',{clear:true});
     await Promise.all([clearPartition(partition),clearSavedWindows(CONTAINERS.includes(container) ? targetProfile : null,container)]);
     // destroyTabView revoked the selected container's grants.
@@ -2139,6 +2268,7 @@ listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolea
 function lockGlobal(reason) {
   if (!activeProfileHasPin) return;
   isScreenLocked = true;
+  inboxChanged();
   setPreviewMode(false);
   desktop.clear();
   lockEpoch++;
@@ -2173,6 +2303,14 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   if (checked.result === 'valid' && !proxyUrl && !routingError) await ghost.resume();
   if (lockEpoch !== epoch || quitting || panicPromise) return { result:'busy', error:'Unlock interrupted. Please try again.' };
   isScreenLocked = false;
+  if (discordWorkspace) {
+    for (const ws of windows.values()) {
+      if (!ws.profile && !ws.win.isDestroyed() && ws.win.webContents!==e.sender)
+        ws.win.webContents.send('discord:unlocked');
+    }
+    sendGlobalProfileWindows('discord:workspace-changed');
+    inboxChanged();
+  }
   setPreviewMode(canPreviewAlerts());
   retainedRoute = false;
   notifyStoragePolicy();
@@ -2181,19 +2319,40 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   return checked;
 });
 
-// Tab snapshot — primary window only. Secondary windows (same-profile "New
-// Window" or isolated profile windows) must neither clobber nor restore the
-// primary window's snapshot.
+// Only designated workspace windows contribute to a shared snapshot.
+// Ordinary and isolated secondary windows never overwrite it.
 listen('tabs:snapshot', (e, { tabs, activeIndex }) => {
-  if (quitting || isScreenLocked || profileSwitchInProgress || resetting || panicPromise || BrowserWindow.fromWebContents(e.sender) !== mainWindow) return;
+  if (quitting || isScreenLocked || profileSwitchInProgress || resetting || panicPromise) return;
+  const ws = winStateFor(e.sender);
+  if (!ws || ws.profile) return;
+  if (workspaceParts) {
+    if (!workspaceParts[ws.part]) return;
+    workspaceParts[ws.part]={tabs,activeIndex};
+    tabs=workspaceParts.flatMap(part=>part.tabs);
+    activeIndex=workspaceParts[0].activeIndex;
+  } else if (ws.win!==mainWindow) return;
   if (!tabs.length) clearActiveSnapshot().catch(()=>{});
   else tabSnapshotManager?.write(tabs, activeIndex);
 });
 
-handle('tabs:restore', async (e) => {
-  if (BrowserWindow.fromWebContents(e.sender) !== mainWindow) return null;
-  if (!tabSnapshotManager) return null;
-  return tabSnapshotManager.read();
+handle('tabs:restore', async e => {
+  const ws=winStateFor(e.sender);
+  if (!ws || ws.profile || isScreenLocked || !tabSnapshotManager) return null;
+  if (discordWorkspace && ws.part!==null) {
+    if (!workspaceParts && ws.win===mainWindow) {
+      const manager=tabSnapshotManager;
+      const snapshot=await manager.read();
+      if (isScreenLocked || manager!==tabSnapshotManager || resetting || panicPromise || ws.win.isDestroyed()) return null;
+      workspaceParts=discord.distribute(snapshot,workspacePrefs.split);
+      for (let i=1;i<workspaceParts.length;i++) {
+        if (workspaceParts[i].tabs.length && ![...windows.values()].some(w=>w.part===i))
+          await createBrowserWindow(null,i);
+      }
+      sendGlobalProfileWindows('discord:workspace-changed');
+    }
+    return workspaceParts?.[ws.part] || null;
+  }
+  return ws.win===mainWindow ? tabSnapshotManager.read() : null;
 });
 
 

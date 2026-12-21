@@ -251,6 +251,10 @@
           <span class="settings-nav-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 10a7 7 0 0 1 14 0c0 5 2 6 2 7H3c0-1 2-2 2-7M10 21h4"/></svg></span>
           Notifications
         </div>
+        <div class="settings-nav-item" data-section="telegram">
+          <span class="settings-nav-icon"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M21 3 3 10l7 3 3 8 8-18Zm-11 10L21 3"/></svg></span>
+          Telegram
+        </div>
         <div class="settings-nav-item" data-section="vault">
           <span class="settings-nav-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 10l-4 4-2-2"/><rect x="3" y="3" width="18" height="18" rx="2"/></svg></span>
           Vault
@@ -650,6 +654,38 @@
         <p class="settings-subheading">On the Mac lock screen, alerts use Notification Center. Artwork and sound may identify your profile to people nearby.</p>
       </div>
 
+      <div class="settings-section" id="s-telegram">
+        <div class="settings-heading">Telegram</div>
+        <div class="settings-subheading">Send a copy of this profile’s Discord and browser alerts to one Telegram chat. Your desktop notifications stay on.</div>
+        <fieldset class="s-group tg-panel" id="tgPanel" disabled>
+          <div class="s-row">
+            <div class="s-row-label"><strong id="tgEnableLabel">Forward notifications</strong>
+              <span id="tgState">Off</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="tgEnabled" aria-labelledby="tgEnableLabel"><span class="s-toggle-track"></span></label>
+          </div>
+          <div class="tg-fields">
+            <label>Bot token<input type="password" id="tgToken" maxlength="146" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste the full token from @BotFather"></label>
+            <div class="tg-target">
+              <label>Chat or group ID<input id="tgChat" maxlength="33" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Numeric ID or @publicgroup"></label>
+              <label>Topic ID<input id="tgTopic" maxlength="10" inputmode="numeric" autocomplete="off" placeholder="Optional"></label>
+            </div>
+            <p>Start a private chat with your bot or add it to a group where it can post. Include the minus sign in a group ID. The token is encrypted in this profile.</p>
+          </div>
+          <div class="s-row">
+            <div class="s-row-label"><strong id="tgDetailsLabel">Include sender and message preview</strong>
+              <span>Off sends only the notification source, including window and tab labels when available. Previews require unlocked RAM and local previews. Locked alerts always hide details.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="tgDetails" aria-labelledby="tgDetailsLabel"><span class="s-toggle-track"></span></label>
+          </div>
+          <div class="tg-controls">
+            <button class="s-btn primary" id="tgSave">Save changes</button>
+            <button class="s-btn" id="tgTest">Send test</button>
+            <button class="s-btn" id="tgRemove" hidden>Disconnect</button>
+          </div>
+          <p id="tgFeedback" role="status"></p>
+        </fieldset>
+        <p class="settings-subheading">Send test posts a sample to the destination above without saving. Everyone in that chat can see forwarded alerts. Clearing RAM won’t remove delivered messages from Telegram.</p>
+      </div>
+
       <!-- ── Vault ─────────────────────────────────────── -->
       <div class="settings-section" id="s-vault">
         <div class="settings-heading">Camera &amp; Mic Vault</div>
@@ -950,6 +986,7 @@
     </div>
   </aside>
 </div>
+<script src="src/renderer/telegram.js"></script>
 <script src="src/renderer/inbox.js"></script>
 <script src="src/renderer/landscape.js"></script>
 <script src="src/renderer/orion.js"></script>

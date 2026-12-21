@@ -117,6 +117,19 @@ RAM follows desktop notification requests from the open Discord page. RAM doesn�
 
 RAM handles the page’s Notification constructor and page calls to showNotification. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. Rapid messages can share a card and tone. RAM limits desktop alerts to ten per five seconds in the regular browser and twenty per five seconds in RAM Discord.
 
+## Forward alerts to Telegram
+
+**Settings → Telegram** is available in regular RAM and RAM Discord. It starts off. Each profile can use a different bot and destination. In RAM Discord the setting covers every account tab and window in the current profile.
+
+1. Use [@BotFather](https://t.me/BotFather) to create a bot or replace a token that has been shared. Keep the full token private. A numeric bot ID alone cannot authenticate the bot. See [Telegram’s bot setup guide](https://core.telegram.org/bots/tutorial).
+2. Start the bot in a private chat, or add it to a group or channel with permission to post. Enter the chat ID, including any leading minus sign. Public groups and channels can also use an @username. For a specific forum topic, fill in **Topic ID**.
+3. **Send test** immediately sends a fixed sample to the entered destination without saving or enabling forwarding. Verify the recipient. Turn on **Forward notifications** and click **Save changes**. When changing chats, leave the token field empty to reuse the saved token. **Disconnect** removes both the token and destination.
+4. Enable Discord alerts in RAM and Discord Web. RAM forwards actual notification requests, including silent ones. Badge changes, sounds and the local tab demonstration do not send Telegram messages. Browser notices such as the media vault timer also use this setting.
+
+By default, forwarded messages contain only a source label. **Include sender and message preview** also requires local previews. Locked Discord alerts require the local lock preference and omit window labels, names and message text. A recipient can read already delivered messages even after a wipe. Saving a new destination, locking, changing profiles or wiping cancels queued sends. Normal browsing wipes leave the saved integration in profile preferences.
+
+The main process uses [Telegram’s sendMessage method](https://core.telegram.org/bots/api#sendmessage) over HTTPS through an isolated, in-memory session that follows RAM’s network route. The encrypted profile stores the token. RAM never returns the saved token to the settings page. Nearby notifications can share one text message to respect [Telegram’s rate limits](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this). The pending queue holds up to 100 alerts in memory. A short Telegram rate-limit response can retry once. A blocked route, network failure or expired bot token can prevent delivery. Check the status in **Settings → Telegram**.
+
 ## Bring a window over from Orion
 
 1. Keep the original window open. Bring it forward in Orion, switch back to RAM’s main window and open **Settings → Import from Orion → Preview window**. The macOS helper asks Orion for the addresses of the front window only. Allow Automation if prompted. Alternatively, choose **Paste tab links instead** and paste one web address per line.

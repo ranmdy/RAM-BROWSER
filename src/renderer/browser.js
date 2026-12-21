@@ -1701,6 +1701,7 @@ async function startBrowsing() {
   await loadWidgetPrefs();
   await restoreTabs();
   if (!tabs.size) createTab();
+  if (hasBridge) await openTelegramSetup();
 }
 
 (async () => {
@@ -1713,6 +1714,7 @@ async function startBrowsing() {
     }
   }
   initShell();
+  if (hasBridge) initTelegram();
   initSecurity();
   initGhostMode();
   await initSettings();

@@ -376,7 +376,7 @@ async function readPrefs(uuid, key) {
 async function writePrefs(uuid, prefs, key) {
   const prefsPath = path.join(profilesRoot, uuid, 'prefs.enc');
   const blob = encryptJson(prefs, key);
-  await fs.writeFile(prefsPath, blob);
+  await replaceFile(prefsPath, blob);
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────

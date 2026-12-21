@@ -233,6 +233,67 @@ let workspaceParts = null;
 // A launch preference can be applied only after the profile is unlocked.
 let launchLayout = discordWorkspace && process.argv.find(arg=>/^--discord-layout=(one|four)$/.test(arg));
 const inbox = discord.createInbox();
+// A local launch can prefill a destination once. Never accept a token via
+// command-line arguments, environment or a deep link. No send or save on launch.
+let setupChat = process.argv.includes('--setup-telegram') &&
+  /^-?[1-9]\d{0,15}$/.test(process.env.RAM_TELEGRAM_CHAT_ID || '') ? process.env.RAM_TELEGRAM_CHAT_ID : '';
+delete process.env.RAM_TELEGRAM_CHAT_ID;
+let telegramStore;
+function telegramAllowed() {
+  return profileSessionReady() && !!telegramStore && !networkStatus().blocked &&
+    (!isScreenLocked || alertPrefs.locked) &&
+    (ghost.phase!=='connected' || appliedRoutes.get(telegramStore)===ghost.endpoint);
+}
+const telegram = require('./privacy/telegram').createRelay({
+  fetch:(url,options)=>telegramStore.fetch(url,options),
+  canSend:telegramAllowed,
+  notify:message=>{
+    if (!isScreenLocked && !desktop.locked()) sendGlobalProfileWindows('telegram:status',message);
+  }
+});
+function telegramState(ws) {
+  if (!ws || ws.profile || ws.win.isDestroyed() || isScreenLocked || !profileSessionReady() || desktop.locked()) return null;
+  return {owner:activeProfileUuid,...telegram.state()};
+}
+handle('telegram:setup',e=>{
+  if (!setupChat || !telegramState(winStateFor(e.sender)) || BrowserWindow.fromWebContents(e.sender)!==mainWindow) return '';
+  const chat=setupChat;
+  setupChat='';
+  return chat;
+});
+handle('telegram:get',e=>telegramState(winStateFor(e.sender)));
+handle('telegram:manage',(e,action,input)=>{
+  const ws=winStateFor(e.sender);
+  const current=()=>{
+    const state=telegramState(ws);
+    return state && input?.owner===state.owner && input.revision===state.revision;
+  };
+  const stale={ok:false,error:'Settings changed. Reopen Notifications and try again.'};
+  if (!current()) return stale;
+  if (action==='test') {
+    const parsed=telegram.parse(input);
+    return parsed.ok ? telegram.test(parsed.value) : parsed;
+  }
+  if (action!=='save' && action!=='remove') return stale;
+  return pinGuard.queue(async()=>{
+    if (!current()) return stale;
+    const parsed=action==='remove' ? {ok:true,value:null} : telegram.parse(input);
+    if (!parsed.ok) return parsed;
+    const key=activeProfileKey;
+    const stored=await profileManager.readPrefs(input.owner,key);
+    if (!current() || !Object.keys(stored).length) return stale;
+    if (parsed.value) stored.telegram=parsed.value;
+    else delete stored.telegram;
+    telegram.stop();
+    try {
+      await profileManager.writePrefs(input.owner,stored,key);
+    } catch {return {ok:false,error:'Could not save Telegram settings.'};}
+    if (input.owner!==activeProfileUuid) return stale;
+    telegram.configure(parsed.value);
+    sendGlobalProfileWindows('telegram:changed');
+    return {ok:true,state:telegramState(ws)};
+  });
+});
 function inboxChanged() {
   if (discordWorkspace) sendGlobalProfileWindows('discord:inbox-changed',
     isScreenLocked || desktop.locked() || !profileSessionReady() ? null : inbox.unread());
@@ -298,6 +359,7 @@ function alertState(ws) {
   };
 }
 function notifyAlertPrefs() {
+  sendGlobalProfileWindows('telegram:changed');
   if (discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
   for (const ws of windows.values()) {
     if (!ws.win.isDestroyed()) ws.win.webContents.send('private-alert:changed', alertState(ws));
@@ -339,6 +401,7 @@ function forgetAlertTab(wc) {
   }
 }
 function resetAlerts() {
+  telegram.stop();
   clearInbox();
   alerts.clear();
   setPreviewMode(false,false);
@@ -380,11 +443,11 @@ handle('discord:test-pair',(e,id)=>{
   const second=[...targets.values()].find(t=>t.tab.ws!==first.tab.ws) ||
     [...targets.values()].find(t=>t!==first);
   for (const [index,t] of [first,second].entries()) {
-    showDiscordAlert(t.tab,t.wc,t.registration,{title:'Test alert '+(index+1),body:'Sample notification from RAM Discord.'});
+    showDiscordAlert(t.tab,t.wc,t.registration,{title:'Test alert '+(index+1),body:'Sample notification from RAM Discord.'},true);
   }
   return true;
 });
-function showDiscordAlert(tab, wc, registration, payload) {
+function showDiscordAlert(tab, wc, registration, payload, localTest=false) {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
   const previews = canPreviewAlerts();
@@ -397,6 +460,10 @@ function showDiscordAlert(tab, wc, registration, payload) {
   const windowNumber = workspaceParts?.length===4 && ws.part!==null ? ws.part+1 : 1;
   const source = slot ? 'Window '+windowNumber+' · '+(custom?.name || slot.short) : '';
   if (slot && details) details.source = source;
+  if (!localTest) telegram.forward({
+    source:source ? 'Discord · '+source : 'Discord notification',
+    heading:details?.heading,detail:details?.detail,redacted:!previews
+  });
   const open = () => {
     if (!valid() || ws.win.isDestroyed()) return false;
     if (ws.win.isMinimized()) ws.win.restore();
@@ -450,9 +517,15 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   if (!Object.keys(stored).length || uuid !== activeProfileUuid || !alertState(ws).writable) {
     throw Error('Unable to save alert settings.');
   }
+  if (value.reset===true) delete stored.telegram;
   await profileManager.writePrefs(uuid,{...stored,privateAlerts:prefs},key);
   if (uuid === activeProfileUuid) {
     if (!prefs.enabled && (alertPrefs.enabled || value.reset)) resetAlerts();
+    if (value.reset===true) {
+      telegram.configure(null);
+      sendGlobalProfileWindows('telegram:changed');
+    }
+    if ((!prefs.previews && alertPrefs.previews) || (!prefs.locked && alertPrefs.locked)) telegram.stop();
     const activating = prefs.enabled && !alertPrefs.enabled;
     if (prefs.illustrated !== alertPrefs.illustrated || prefs.previews !== alertPrefs.previews) {
       alerts.clear();
@@ -551,7 +624,9 @@ function networkStatus() {
 }
 
 function managedSessions() {
-  return [...PARTITIONS.values(), ...extraPartitions].map(partition => session.fromPartition(partition));
+  const stores=[...PARTITIONS.values(), ...extraPartitions].map(partition => session.fromPartition(partition));
+  if (telegramStore) stores.push(telegramStore);
+  return stores;
 }
 
 function validProxy(raw) {
@@ -797,6 +872,7 @@ async function activateProfile(profile, key) {
   activeProfileUuid = profile.uuid;
   pendingQuitWipes.delete(activeProfileUuid);
   activeProfileKey = key || null;
+  telegram.configure(activeProfileIsDecoy ? null : prefs.telegram);
   workspacePrefs=discord.preferences(prefs.workspace);
   if (launchLayout && key && !profile.hidden && !activeProfileIsDecoy && Object.keys(prefs).length) {
     workspacePrefs.split=launchLayout.endsWith('=four');
@@ -872,6 +948,10 @@ function displayAppNotice(title,body) {
 function sendNotification(title, body) {
   // Ghost (decoy) mode: hard-drop — never queue, never display (spec 6.14).
   if (activeProfileIsDecoy) return;
+  if (!isScreenLocked || alertPrefs.locked) telegram.forward({
+    source:'RAM Browser notification',heading:title,detail:body,
+    redacted:isScreenLocked || desktop.locked() || !alertPrefs.previews
+  });
   if (isScreenLocked) {
     notificationQueue.push({ title, body, profileUuid: activeProfileUuid });
     // Bounded queue: drop oldest when full so a chatty page can't grow memory
@@ -1474,7 +1554,18 @@ async function refreshAppMenu() {
 }
 
 app.whenReady().then(async () => {
+  // Separate in-memory network context. It shares RAM's routing decisions
+  // with browsing sessions but never their cookies, extensions or cache.
+  telegramStore=session.fromPartition('ram-telegram',{cache:false});
+  await telegramStore.setProxy(proxyConfig(proxyUrl));
+  telegramStore.webRequest.onBeforeRequest((details,done)=>{
+    const allowed=telegramAllowed() && details.method==='POST' &&
+      /^https:\/\/api\.telegram\.org\/bot[0-9]+:[a-zA-Z0-9_-]+\/sendMessage$/.test(details.url);
+    done({cancel:!allowed});
+  });
   desktop.watch(locked=>{
+    if (locked) telegram.stop();
+    sendGlobalProfileWindows('telegram:changed');
     setPreviewMode(!locked && canPreviewAlerts());
     if (locked) sendGlobalProfileWindows('private-alert:event',{clear:true});
     inboxChanged();
@@ -1863,6 +1954,7 @@ handle('wipe:container', async (e, { container }) => {
       if (state.partitions.get(container) === partition) state.win.webContents.send('session:container-cleared',container);
     }
     alerts.clear();
+    telegram.stop();
     clearInbox();
     if (workspaceParts && !ws.profile) for (const part of workspaceParts) {
       part.tabs=part.tabs.filter(tab=>tab.container!==container);
@@ -1948,7 +2040,7 @@ handle('storage:wipe-on-quit', async (e, enabled) => {
   return {ok:true};
 });
 handle('wipe:get-interval', () => ({ms:wipeIntervalMs, hours:wipeIntervalMs / HOUR}));
-handle('wipe:set-interval', async (e, {hours}) => {
+handleAuth('wipe:set-interval', async (e, {hours}) => {
   const ms = hours * HOUR;
   if (!canChangeStorage(winStateFor(e.sender)) ||
       (!validInterval(ms) && !(rememberSignIns && hours === 0))) return {ok:false};
@@ -1968,8 +2060,8 @@ handle('wipe:set-interval', async (e, {hours}) => {
   return {ok:true,hours};
 });
 
-listen('app:notify', (_e, { title, body }) => {
-  sendNotification(title, body);
+listen('app:notify', (e, { title, body }) => {
+  if (!winStateFor(e.sender).profile) sendNotification(title, body);
 });
 
 // Profiles
@@ -2054,7 +2146,7 @@ handle('profiles:active', async (e) => {
   };
 });
 
-handle('profiles:update', async (_e, { uuid, updates }) => {
+handleAuth('profiles:update', async (_e, { uuid, updates }) => {
   const allowed = ['name','color','dashboardWidgets'];
   await profileManager.updateProfile(uuid,Object.fromEntries(Object.entries(updates).filter(([key]) => allowed.includes(key))));
   refreshAppMenu().catch(() => {});
@@ -2073,10 +2165,14 @@ handle('profiles:get-prefs', async (_e, { uuid }) => {
   if (!profile) return null;
   const key = await keyForProfile(profile);
   if (!key) return null;
-  return profileManager.readPrefs(uuid, key);
+  const prefs=await profileManager.readPrefs(uuid,key);
+  // The bot token is write-only from the renderer, including the general
+  // preferences bridge used by the dashboard.
+  delete prefs.telegram;
+  return prefs;
 });
 
-handle('profiles:set-homepage', async (_e, { uuid, url }) => {
+handleAuth('profiles:set-homepage', async (_e, { uuid, url }) => {
   const profile = await profileManager.getProfile(uuid);
   if (!profile) return { ok: false };
   const key = await keyForProfile(profile);
@@ -2268,6 +2364,8 @@ listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolea
 function lockGlobal(reason) {
   if (!activeProfileHasPin) return;
   isScreenLocked = true;
+  telegram.stop();
+  sendGlobalProfileWindows('telegram:changed');
   inboxChanged();
   setPreviewMode(false);
   desktop.clear();

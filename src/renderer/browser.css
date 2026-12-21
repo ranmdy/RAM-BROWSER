@@ -234,3 +234,16 @@ body.fullscreen .tab-bar {padding-left:10px}
 .tab.account-tab + .tab.account-tab.container-work:not(.container-work + .container-work),
 .tab.account-tab + .tab.account-tab.container-social:not(.container-social + .container-social),
 .tab.account-tab + .tab.account-tab.container-research:not(.container-research + .container-research) {margin-left:7px}
+
+/* Telegram settings */
+.tg-panel {min-inline-size:0;padding:0 20px 16px}
+.tg-fields {display:grid;gap:14px;padding:18px 0;border-bottom:1px solid var(--glass-border)}
+.tg-fields label {display:grid;gap:7px;font-weight:550;font-size:13px;min-width:0}
+.tg-fields input {background:var(--bg);border:1px solid var(--glass-border);border-radius:7px;color:var(--text);padding:10px 12px;width:100%;font-weight:400;min-width:0}
+.tg-fields input:focus {outline:2px solid var(--accent);outline-offset:1px}
+.tg-fields p,#tgFeedback {font-size:12px;line-height:1.5;color:var(--text-2)}
+.tg-target {display:grid;grid-template-columns:2fr 1fr;gap:12px}
+.tg-controls {display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding-top:14px}
+#tgFeedback:not(:empty) {margin-top:10px}
+#tgRemove {color:var(--red);margin-left:auto}
+@media(max-width:680px) {.tg-target {grid-template-columns:1fr}}

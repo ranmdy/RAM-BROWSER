@@ -17,6 +17,13 @@ contextBridge.exposeInMainWorld('phantom', {
     onInbox: cb => ipcRenderer.on('discord:inbox-changed',(_e,count)=>cb(count)),
     onUnlock: cb => ipcRenderer.on('discord:unlocked',()=>cb())
   },
+  telegram: {
+    get:()=>ipcRenderer.invoke('telegram:get'),
+    setup:()=>ipcRenderer.invoke('telegram:setup'),
+    manage:(action,input)=>ipcRenderer.invoke('telegram:manage',action,input),
+    onChange:cb=>ipcRenderer.on('telegram:changed',()=>cb()),
+    onStatus:cb=>ipcRenderer.on('telegram:status',(_e,message)=>cb(message))
+  },
   privateAlerts: {
     get: () => ipcRenderer.invoke('private-alert:get'),
     set: value => ipcRenderer.invoke('private-alert:set', value),

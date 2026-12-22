@@ -1,5 +1,7 @@
 # RAM Browser review and implementation plan
 
+This document records the historical baseline, roadmap and earlier test runs. See the [0.1.3 progress log](progress.md), [engineering report](docs/PROJECT-REPORT.md) and [current test checklist](REVIEW-CHECKLIST.md) for the installed Mac build.
+
 Baseline [826f27d](https://github.com/ranmdy/RAM-BROWSER/tree/826f27d). This is a source review and targeted local testing. No GitHub issues were listed at intake. The baseline passed 105 unit tests. Several baseline tests copied policy logic or skipped assertions when controls disappeared.
 
 ## Hardening pass

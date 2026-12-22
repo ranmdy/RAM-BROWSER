@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Ram Browser</title>
+<title>RAM Browser</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src data:; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="src/renderer/controls.css">
 <link rel="stylesheet" href="src/renderer/alert.css">
@@ -69,12 +69,15 @@
     </button>
   </div><!-- /toolbar -->
 
-  <div class="tab-bar" id="tabBar">
-    <!-- tabs injected here by JS -->
-    <div class="tab-bar-end">
-      <button class="tab-bar-new" id="tabBarNewBtn" data-tip="New Tab">+</button>
+  <div class="window-strip">
+    <div class="tab-bar" id="tabBar">
+      <!-- tabs injected here by JS -->
+      <div class="tab-bar-end">
+        <button class="tab-bar-new" id="tabBarNewBtn" data-tip="New Tab">+</button>
+      </div>
     </div>
-  </div><!-- /tabBar -->
+    <div class="window-grip" title="Drag to move window" aria-hidden="true"></div>
+  </div>
 
   <!-- ═══════════════════════════════════════════════════════
        FIND BAR
@@ -299,6 +302,11 @@
 
         <div class="s-group">
           <div class="s-group-title">Appearance</div>
+          <div class="s-row">
+            <div class="s-row-label"><strong id="statusStripLabel">Show start page status</strong>
+              <span>Display the status strip on this profile’s new tabs.</span></div>
+            <label class="s-toggle s-row-ctrl"><input type="checkbox" id="wStatusStrip" aria-labelledby="statusStripLabel" checked><span class="s-toggle-track"></span></label>
+          </div>
           <div class="s-row">
             <div class="s-row-label">
               <strong>Theme</strong>
@@ -696,7 +704,7 @@
           <div class="s-row">
             <div class="s-row-label">
               <strong>Default Vault State</strong>
-              <span>Applied when Ram Browser launches.</span>
+              <span>Applied when RAM Browser launches.</span>
             </div>
             <select class="s-select s-row-ctrl" id="sVaultDefault">
               <option value="locked" selected>Locked</option>
@@ -796,15 +804,15 @@
       </div>
       <div class="settings-section" id="s-about">
         <div class="settings-heading">About</div>
-        <div class="settings-subheading">Ram Browser — privacy-first Electron browser.</div>
+        <div class="settings-subheading">RAM Browser — privacy-first Electron browser.</div>
 
-        <div class="s-about-logo"><img src="src/assets/ram-logo.svg" alt="Ram Browser" style="width:48px;height:48px" draggable="false"></div>
+        <div class="s-about-logo"><img src="src/assets/ram-logo.svg" alt="RAM Browser" style="width:48px;height:48px" draggable="false"></div>
         <div class="s-version">RAM Browser</div>
         <div class="s-group">
           <div class="s-row">
-            <div class="s-row-label"><strong>Automatic app updates</strong>
+            <div class="s-row-label"><strong id="updateHeading">Automatic app updates</strong>
               <span id="updateStatus" role="status">Checking availability…</span>
-              <span>Checks Electron’s update service daily outside the tab proxy. Downloads signed releases for installation on quit.</span>
+              <span id="updateHint">Checks Electron’s update service daily outside the tab proxy. Downloads signed releases for installation on quit.</span>
             </div>
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="autoUpdates" disabled><span class="s-toggle-track"></span></label>
           </div>
@@ -837,6 +845,7 @@
       <button class="status-item" id="profileChip"><span class="pp-dot" id="dashProfileDot"></span><span id="dashProfileKicker">Personal</span></button>
       <div class="status-item"><span><span id="statusWipeLabel">Wipe in </span><span id="statusWipe">--:--:--</span></span></div>
     </div>
+    <div class="window-resize" title="Drag to resize window" aria-hidden="true"></div>
   </div>
 
 </div><!-- /app -->
@@ -888,7 +897,7 @@
     <div class="lock-glyph">
       <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
     </div>
-    <h2>Ram Browser is locked</h2>
+    <h2>RAM Browser is locked</h2>
     <p>Enter your PIN to continue.</p>
     <div class="alert-print" id="lockedAlert" role="status" hidden></div>
     <div class="pin-dots">
@@ -955,12 +964,6 @@
   <div class="ctx-item" id="ctxCloseTab">Close tab</div>
 </div>
 
-<!-- Widget customise popover -->
-<div class="popover" id="widgetPopover">
-  <div class="popover-header">Start Page</div>
-  <label><input type="checkbox" id="wStatusStrip" checked> Status strip</label>
-</div>
-
 <div id="inboxShade" hidden>
   <aside id="inboxPanel" role="dialog" aria-modal="true" aria-label="Discord workspace">
     <header><h2 id="inboxTitle">Notifications</h2><button id="closeInbox" aria-label="Close panel">×</button></header>
@@ -972,7 +975,7 @@
     </div>
     <div id="editorView" hidden>
       <label>Window layout<select id="workspaceLayout"><option value="single">One window · 20 tabs</option><option value="split">Four windows · 5 tabs each</option></select></label>
-      <p id="layoutNote">Layout changes apply the next time you start RAM Discord.</p>
+      <p id="layoutNote">Layout changes apply the next time you start RAM Browser.</p>
       <label class="history-check"><input type="checkbox" id="macHistory"> Keep a copy in Mac Notification Center</label>
       <p>Only the window and tab label go to your Mac. New alerts hide both while locked. macOS may show a second, silent banner.</p>
       <hr>

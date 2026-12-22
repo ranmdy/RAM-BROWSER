@@ -34,3 +34,16 @@ test('eligible release checks only after opt-in and never forces a restart',asyn
   await updates.set(false);
   assert.equal((await fs.readFile(path.join(root,'automatic-updates.json'),'utf8')),'false');
 });
+
+test('local update status only reports an active installer beside the matching app',{skip:process.platform!=='darwin'},async t=>{
+  const {localUpdateStatus}=require('../src/main/updates');
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'ram-update-status-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const app={isPackaged:true,getName:()=> 'RAM Browser',getPath:()=>path.join(dir,'RAM Browser.app/Contents/MacOS/RAM Browser')};
+  const root=path.join(dir,'.ram-browser-updates');
+  await fs.mkdir(root);
+  assert.match(await localUpdateStatus(app),/Local build/);
+  await fs.writeFile(path.join(root,'pending.json'),JSON.stringify({waiting:true,pid:process.pid}));
+  assert.match(await localUpdateStatus(app),/queued/);
+  assert.equal(await localUpdateStatus({...app,getName:()=> 'Ram Browser'}),null);
+});

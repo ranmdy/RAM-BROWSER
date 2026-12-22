@@ -29,6 +29,7 @@ class TabSnapshotManager {
     this._dir = profileDir;
     this._key = key;
     this._debounceTimer = null;
+    this._unavailable = false;
   }
 
   get _snapshotPath() {
@@ -55,12 +56,17 @@ class TabSnapshotManager {
       }))
     };
 
-    const blob = encryptJson(snapshot, this._key);
+    if (!this._unavailable) await this._replace(snapshot, this._key);
+  }
 
-    // Atomic write: write to .tmp then rename
+  async _replace(snapshot, key) {
     const tmp = this._snapshotPath + '.tmp';
-    await fs.writeFile(tmp, blob);
-    await fs.rename(tmp, this._snapshotPath);
+    try {
+      await fs.writeFile(tmp, encryptJson(snapshot, key), {mode:0o600, flush:true});
+      await fs.rename(tmp, this._snapshotPath);
+    } finally {
+      await fs.rm(tmp,{force:true});
+    }
   }
 
   /**
@@ -76,21 +82,24 @@ class TabSnapshotManager {
 
   /**
    * Read and decrypt the snapshot.
-   * @returns {Promise<object|null>}  Snapshot object or null if none/corrupt
+   * Only a missing file means a new session. Keep a failed restore intact
+   * until a successful retry, an explicit reset or a privacy wipe.
    */
   async read() {
     try {
+      await this.flush();
       const blob = await fs.readFile(this._snapshotPath);
       const snapshot = decryptJson(blob, this._key);
-      // Normalise legacy snapshots that stored `containerId`
-      if (snapshot && Array.isArray(snapshot.tabs)) {
-        for (const t of snapshot.tabs) {
-          if (!t.container && t.containerId) t.container = t.containerId;
-        }
+      if (!Array.isArray(snapshot?.tabs)) throw Error('Invalid saved tabs');
+      for (const t of snapshot.tabs) {
+        if (!t || typeof t.url !== 'string') throw Error('Invalid saved tab');
+        if (!t.container && t.containerId) t.container = t.containerId;
       }
+      this._unavailable = false;
       return snapshot;
-    } catch {
-      return null;
+    } catch (error) {
+      this._unavailable = error.code !== 'ENOENT';
+      return this._unavailable ? {unavailable:true} : null;
     }
   }
 
@@ -121,6 +130,8 @@ class TabSnapshotManager {
   async clear() {
     await this.settle();
     await clearSnapshotFiles(this._dir);
+    this._unavailable = false;
+    this._pending = null;
   }
 
   /**
@@ -130,16 +141,25 @@ class TabSnapshotManager {
    * @param {Buffer} newKey
    */
   async rekey(oldKey, newKey) {
-    try {
-      const blob = await fs.readFile(this._snapshotPath);
-      const snapshot = decryptJson(blob, oldKey);
-      const newBlob = encryptJson(snapshot, newKey);
-      await fs.writeFile(this._snapshotPath, newBlob);
-    } catch {
-      // If we can't rekey, just clear the snapshot
-      await this.clear();
-    }
-    this._key = newKey;
+    // Keep the same queue while a PIN changes. A navigation arriving during
+    // key derivation must never overwrite the new snapshot with the old key.
+    const rotation = Promise.resolve(this._pending).then(async()=>{
+      let blob;
+      try {
+        blob = await fs.readFile(this._snapshotPath);
+      } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      }
+      let snapshot;
+      try { snapshot = decryptJson(blob, oldKey); }
+      catch { return clearSnapshotFiles(this._dir); }
+      await this._replace(snapshot,newKey);
+    }).finally(()=>{ this._key = newKey; });
+    this._pending = rotation.catch(()=>{
+      this._unavailable = true;
+    });
+    await rotation;
   }
 }
 

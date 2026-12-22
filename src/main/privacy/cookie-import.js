@@ -45,7 +45,7 @@ function parseExport(input, now = Date.now()/1000) {
   if (Buffer.byteLength(input) > MAX_BYTES) throw new Error('File too large');
   const text = input.trimStart();
   let rows;
-  if (/^[\[{]/.test(text)) {
+  if (text.startsWith('[') || text.startsWith('{')) {
     const json = JSON.parse(text);
     rows = Array.isArray(json) ? json : json.cookies;
   } else {

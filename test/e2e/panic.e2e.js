@@ -194,3 +194,20 @@ test('panic destroys tab WebContents (no orphaned media playback)', async () => 
     await expect(p.locator('.tab')).toHaveCount(1, { timeout: 10000 });
   }
 });
+
+test('one successful PIN unlock releases the other regular windows',async()=>{
+  const first=electronApp.windows()[0];
+  if (await windowCount()===1) await openNewWindowViaMenu();
+  const pages=await readyPages(await windowCount());
+  for (const page of pages) await expect(page.locator('.tab.active')).toBeVisible();
+  const protectedProfile=await first.evaluate(async()=>{
+    const {uuid}=await phantom.profiles.active();
+    return (await phantom.pin.set(uuid,'6742')).ok;
+  });
+  expect(protectedProfile).toBe(true);
+  await first.evaluate(()=>phantom.security.lock());
+  for (const page of pages) await expect(page.locator('#pinOverlay')).toBeVisible();
+  await pages[1].bringToFront();
+  await pages[1].keyboard.type('6742');
+  for (const page of pages) await expect(page.locator('#pinOverlay')).toBeHidden();
+});

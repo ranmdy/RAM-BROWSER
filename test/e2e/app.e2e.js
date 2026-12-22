@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * E2E tests for Ram Browser using Playwright + Electron.
+ * E2E tests for RAM Browser using Playwright + Electron.
  *
  * These tests launch the real Electron application and interact with
  * the main browser window.
@@ -46,9 +46,9 @@ test.afterAll(async () => {
 
 // ── Dashboard renders ────────────────────────────────────────────────────────
 
-test('app window title is Ram Browser', async () => {
+test('app window title is RAM Browser', async () => {
   const title = await electronApp.evaluate(({ app }) => app.getName());
-  expect(title).toBe('Ram Browser');
+  expect(title).toBe('RAM Browser');
 });
 
 test('dashboard shows VPN status indicator', async () => {
@@ -101,4 +101,34 @@ test('screenshot shortcut is registered', async () => {
 test('wipe countdown is displayed', async () => {
   const wipeEl = window.locator('#statusWipe');
   await expect(wipeEl).toBeVisible({ timeout: 5000 });
+});
+
+test('grip moves a crowded window, stays reachable after resize and leaves tabs clickable',async()=>{
+  const bounds=()=>electronApp.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].getBounds());
+  const original=await bounds();
+  const resize=box=>electronApp.evaluate(({BrowserWindow},box)=>BrowserWindow.getAllWindows()[0].setBounds(box),box);
+  try {
+    await resize({x:60,y:90,width:720,height:520});
+    await window.evaluate(()=>{for(let n=0;n<20;n++) createTab({useHome:false});});
+    const grip=window.locator('.window-grip');
+    const before=await bounds();
+    const box=await grip.boundingBox();
+    expect(box.x+box.width).toBeCloseTo(before.width,0);
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    await window.mouse.move(x,y);
+    await window.mouse.down();
+    await window.mouse.move(x+36,y+39);
+    await window.mouse.up();
+    await expect.poll(bounds).toMatchObject({x:before.x+36,y:before.y+39});
+    const corner=await window.locator('.window-resize').boundingBox();
+    await window.mouse.move(corner.x+8,corner.y+8);
+    await window.mouse.down();
+    await window.mouse.move(corner.x-250,corner.y-160);
+    await window.mouse.up();
+    await expect.poll(bounds).toMatchObject({width:500,height:400});
+    await expect(grip).toBeInViewport({ratio:1});
+    const n=await window.locator('.tab').count();
+    await window.click('#tabBarNewBtn');
+    await expect(window.locator('.tab')).toHaveCount(n+1);
+  }finally{await resize(original);}
 });

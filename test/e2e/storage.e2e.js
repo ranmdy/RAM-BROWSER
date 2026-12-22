@@ -104,6 +104,71 @@ test('private default, cancellation, persistent sign-in, automatic restore and r
   await visit('/work','Guest none empty');
 });
 
+test('a tab change while setting a PIN survives restart in the correct session',async()=>{
+  await remember();
+  await visit('/signin','Member once mint');
+  // Hold the PIN save between the initial snapshot flush and key rotation.
+  // A page can still navigate in this interval, even with Settings open.
+  await app.evaluate(()=>{
+    const files=process.getBuiltinModule('fs/promises');
+    const rename=files.rename;
+    const gate=new Promise(resolve=>{globalThis.resumeSave=resolve;});
+    files.rename=async function(from,to) {
+      if (String(to).endsWith('pin.safe')) {
+        files.rename=rename;
+        globalThis.saving=true;
+        await gate;
+      }
+      return rename(from,to);
+    };
+  });
+  await page.evaluate(async()=>{
+    window.savingPin=phantom.pin.set((await phantom.profiles.active()).uuid,'5917');
+  });
+  try {
+    await expect.poll(()=>app.evaluate(()=>!!globalThis.saving)).toBe(true);
+    await page.evaluate(async()=>{
+      createTab({container:'work',active:false});
+      _doSnapshotTabs();
+      await phantom.profiles.active();
+    });
+  } finally {
+    await app.evaluate(()=>globalThis.resumeSave());
+  }
+  expect((await page.evaluate(()=>window.savingPin)).ok).toBe(true);
+  // Let a stale debounce timer fire before quitting.
+  await page.waitForTimeout(1100);
+  await restart();
+  await page.keyboard.type('5917');
+  await expect(page.locator('#pinOverlay')).toBeHidden();
+  expect(await page.evaluate(()=>[...tabs.values()].map(t=>t.container))).toEqual(['default','work']);
+  await expect(page.locator('.tab.active')).toContainText('Member none mint');
+});
+
+test('a failed restore leaves the encrypted tab list intact until explicit reset',async()=>{
+  await remember();
+  await visit('/signin','Member once mint');
+  const uuid=await page.evaluate(async()=>(await phantom.profiles.active()).uuid);
+  const file=path.join(dir,'profiles',uuid,'tab-snapshot.enc');
+  await app.close(); app=null;
+  const original=fs.readFileSync(file);
+  const damaged=original.subarray(0,20);
+  fs.writeFileSync(file,damaged);
+  await launch();
+  await page.evaluate(()=>createTab());
+  await app.close(); app=null;
+  expect(fs.readFileSync(file).equals(damaged)).toBe(true);
+  fs.writeFileSync(file,original);
+  await launch();
+  await expect(page.locator('.tab.active')).toContainText('Member none mint');
+  await app.close(); app=null;
+  fs.writeFileSync(file,damaged);
+  await launch();
+  await expect(page.locator('#browserToast')).toContainText('saved tabs');
+  await page.evaluate(()=>phantom.privacy.panic());
+  expect(fs.existsSync(file)).toBe(false);
+});
+
 test('PIN gates startup requests and Panic clears persistent data while locked',async()=>{
   await remember();
   const result = await page.evaluate(async()=>phantom.pin.set((await phantom.profiles.active()).uuid,'5917'));
@@ -266,4 +331,34 @@ test('reaching the PIN limit at locked startup clears saved sign-ins and tabs',a
   await page.keyboard.type('6351');
   await expect(page.locator('#pinOverlay')).toBeHidden();
   await visit('/work','Guest none empty');
+});
+
+test('start page status preference survives restart and stays with its profile',async()=>{
+  const id=await page.evaluate(async()=>(await phantom.profiles.active()).uuid);
+  await page.click('#btnSettings');
+  await page.click('#wStatusStrip + span');
+  await expect.poll(()=>page.evaluate(async id=>(await phantom.profiles.getPrefs(id)).dashboardWidgets?.wStatusStrip,id)).toBe(false);
+  await restart();
+  await expect(page.locator('#dashStatusStrip')).toBeHidden();
+  await expect(page.locator('#wStatusStrip')).not.toBeChecked();
+  await page.evaluate(async()=>{
+    const other=await phantom.profiles.create({name:'Clean'});
+    await phantom.profiles.switch(other.uuid,null);
+  });
+  await expect(page.locator('#dashStatusStrip')).toBeVisible();
+  expect(await page.evaluate(id=>phantom.profiles.getPrefs(id),id)).toBeNull();
+});
+
+test('unreadable settings block a change of wipe interval, home page or PIN',async()=>{
+  const uuid=await page.evaluate(async()=>(await phantom.profiles.active()).uuid);
+  const file=path.join(dir,'profiles',uuid,'prefs.enc');
+  fs.writeFileSync(file,'unreadable-test-fixture');
+  const result=await page.evaluate(async id=>[
+    await phantom.wipe.setInterval(6),
+    await phantom.profiles.setHomepage(id,'https://example.test/'),
+    await phantom.pin.set(id,'5243')
+  ],uuid);
+  expect(result.map(r=>r.ok)).toEqual([false,false,false]);
+  expect(fs.readFileSync(file,'utf8')).toBe('unreadable-test-fixture');
+  expect(await page.evaluate(async()=>(await phantom.profiles.active()).hasPin)).toBe(false);
 });

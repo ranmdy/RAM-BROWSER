@@ -34,7 +34,6 @@
 #inboxCount {position:absolute;top:-3px;right:-4px;font-size:10px;line-height:16px;min-width:16px;padding:0 3px;background:var(--accent);color:var(--bg);font-weight:650;border-radius:10px}
 .tab.account-tab.named-tab {min-width:82px;max-width:150px}
 .tab.account-tab.named-tab .discord-container {display:block;max-width:80%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
-.tab.account-tab.named-tab[data-alert] {box-shadow:inset 0 2px var(--red)}
 .discord-workspace #addressContainer {text-transform:none;max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media (prefers-reduced-motion:no-preference) { #inboxPanel {animation:openDrawer .16s var(--ease)} }
 @keyframes openDrawer {from {transform:translateX(30px);opacity:.5}}

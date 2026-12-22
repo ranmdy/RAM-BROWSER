@@ -121,6 +121,7 @@ test('split and merge 20 sessions, route bursts and retain missed alerts',async(
     expect(new Set(await primary.locator('.inbox-row b').allTextContents()).size).toBe(20);
     await primary.click('#readInbox');
     await expect(primary.locator('.inbox-row.unread')).toHaveCount(0);
+    for (const w of shells) await expect(w.locator('.tab-unread')).toHaveCount(0);
     await primary.click('#clearInbox');
     await expect(primary.locator('.inbox-row')).toHaveCount(0);
     await primary.click('#closeInbox');
@@ -135,14 +136,39 @@ test('split and merge 20 sessions, route bursts and retain missed alerts',async(
     await layout(true);
     await app.close();
     await launch(4);
+    if (!demo) {
+      await app.evaluate(({session})=>{
+        globalThis.posts=[];
+        session.fromPartition('ram-telegram').protocol.handle('https',async request=>{
+          posts.push((await request.json()).text);
+          return Response.json({ok:true});
+        });
+      });
+      expect(await primary.evaluate(async()=>{
+        const state=await phantom.telegram.get();
+        return (await phantom.telegram.manage('save',{...state,enabled:true,previews:true,
+          chat:'12345678',token:'1234567:'+'Z'.repeat(35)})).ok;
+      })).toBe(true);
+    }
     await pair(4);
     if (!demo) {
+      await expect.poll(()=>app.evaluate(()=>posts.length)).toBe(1);
+      expect(await app.evaluate(()=>posts[0].split('\n\n').sort())).toEqual([
+        'Discord · Window 1 · Tab A\nAvery · Test\nFirst sample message',
+        'Discord · Window 4 · Tab Z\nMorgan · Test\nSecond sample message'
+      ]);
+      await primary.evaluate(async()=>{
+        const state=await phantom.telegram.get();
+        await phantom.telegram.manage('save',{...state,enabled:false});
+      });
       await stress(4);
       expect(await primary.evaluate(()=>phantom.discord.testPair('default2'))).toBe(true);
       await expect(primary.locator('#inboxCount')).toHaveText('2');
       await primary.evaluate(async()=>{
         await phantom.discord.inbox('clear');
         const {uuid}=await phantom.profiles.active();
+        const state=await phantom.telegram.get();
+        await phantom.telegram.manage('save',{...state,enabled:true});
         await phantom.privateAlerts.set({enabled:true,locked:true});
         if (!(await phantom.pin.set(uuid,'4502')).ok) throw Error('PIN setup failed');
         phantom.security.lock();
@@ -155,13 +181,43 @@ test('split and merge 20 sessions, route bursts and retain missed alerts',async(
       }
       await app.evaluate(()=>{notices.length=0;});
       await burst([1,17]);
+      await expect.poll(()=>app.evaluate(()=>posts.slice(1))).toEqual([
+        'RAM Browser · Private notification\n\nRAM Browser · Private notification'
+      ]);
       await expect.poll(()=>app.evaluate(()=>notices.map(n=>n.body))).toEqual(Array(2).fill('You have a new notification.'));
+      for (const w of shells) await expect(w.locator('.tab-unread')).toHaveCount(0);
       for (const w of cards()) await expect(w.locator('#source')).toHaveText('RAM Browser');
       await primary.bringToFront();
       await primary.keyboard.type('4502');
       for (const w of shells) await expect(w.locator('#pinOverlay')).toBeHidden();
+      await expect(shells[0].locator('.named-tab .tab-unread')).toHaveText('1');
+      await expect(shells[3].locator('.named-tab .tab-unread')).toHaveText('1');
+      for (const w of shells.slice(1,3)) await expect(w.locator('.tab-unread')).toHaveCount(0);
       const missed=await primary.evaluate(()=>phantom.discord.inbox());
       expect(missed.map(row=>row.heading)).toEqual(['Private notification','Private notification']);
+      // The menu uses the saved bot, requires local confirmation, then locks
+      // only after Telegram has accepted both unlocked samples.
+      await app.evaluate(({Menu,dialog})=>{
+        const item=Menu.getApplicationMenu().getMenuItemById('test-telegram-lock');
+        globalThis.runPair=choice=>{
+          dialog.showMessageBox=async()=>({response:choice});
+          item.click();
+        };
+        runPair(1);
+      });
+      await primary.waitForTimeout(350);
+      expect(await app.evaluate(()=>posts.length)).toBe(2);
+      await app.evaluate(()=>runPair(0));
+      await expect.poll(()=>app.evaluate(()=>posts.length)).toBe(3);
+      await expect(primary.locator('#pinOverlay')).toBeHidden();
+      const unlocked=await app.evaluate(()=>posts[2].split('\n\n'));
+      expect(unlocked).toHaveLength(2);
+      expect(new Set(unlocked.map(t=>t.split('\n')[0])).size).toBe(2);
+      expect(unlocked.every(t=>t.includes('Sample notification from RAM Browser.'))).toBe(true);
+      for (const w of shells) await expect(w.locator('#pinOverlay')).toBeVisible({timeout:9000});
+      await expect.poll(()=>app.evaluate(()=>posts.slice(3))).toEqual([
+        'RAM Browser · Private notification\n\nRAM Browser · Private notification'
+      ]);
       await app.close();
       await launch(4,true);
       expect(await primary.evaluate(()=>phantom.discord.inbox())).toEqual([]);

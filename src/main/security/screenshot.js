@@ -23,6 +23,7 @@ let _window = null;
 let _contentProtectionEnabled = false;
 let _lockOnSleep = false;
 let _lockCallback = null;
+let watchingPower = false;
 
 /**
  * Attach screenshot protection to a BrowserWindow.
@@ -55,12 +56,13 @@ function attach(win, opts = {}) {
   });
 
   // Lock on sleep
-  if (_lockOnSleep) {
+  if (_lockOnSleep && !watchingPower) {
+    watchingPower = true;
     powerMonitor.on('suspend', () => {
-      triggerLock('sleep');
+      if (_lockOnSleep) triggerLock('sleep');
     });
     powerMonitor.on('lock-screen', () => {
-      triggerLock('lock-screen');
+      if (_lockOnSleep) triggerLock('lock-screen');
     });
   }
 }

@@ -135,7 +135,6 @@ function initAlerts() {
   phantom.privateAlerts.onChange(renderAlertSettings);
   phantom.privateAlerts.onEvent(event => {
     if (event.clear) {
-      for (const tab of tabs.values()) tab.el.removeAttribute('data-alert');
       clearTimeout(hideTimer);
       clearPrivateBanner();
       $('#lockedAlert').hidden = true;
@@ -144,9 +143,6 @@ function initAlerts() {
     if (event.failed) {
       if (!lockScreenMode) { feedback.textContent = failed; showToast(failed); }
       return;
-    }
-    if (event.tabId && !lockScreenMode && event.tabId!==activeTabId) {
-      tabs.get(event.tabId)?.el.setAttribute('data-alert','');
     }
     if (lockScreenMode) {
       paintAlert($('#lockedAlert'),event.art);
@@ -164,6 +160,32 @@ function initAlerts() {
 
 function initShell() {
   drawRange();
+  // The window moves under the pointer. Keep a fixed screen-space offset
+  // and retain the drag even when the pointer leaves the compact grip.
+  const grip=$('.window-grip'),corner=$('.window-resize');
+  let drag;
+  window.addEventListener('pointerdown',e=>{
+    if (!e.isPrimary) return;
+    drag=null;
+    const resize=e.target===corner;
+    if (!hasBridge || (!resize && e.target!==grip) || e.button!==0) return;
+    drag={id:e.pointerId,dx:e.screenX-(resize?window.outerWidth:window.screenX),
+      dy:e.screenY-(resize?window.outerHeight:window.screenY),resize,moved:false};
+    e.target.setPointerCapture(e.pointerId);
+  },true);
+  const moveWindow=e=>(drag.resize?phantom.window.resize:phantom.window.move)(Math.round(e.screenX-drag.dx),Math.round(e.screenY-drag.dy));
+  window.addEventListener('pointermove',e=>{
+    if (drag?.id!==e.pointerId || !(e.buttons&1)) return;
+    drag.moved=true;
+    moveWindow(e);
+  },true);
+  window.addEventListener('pointerup',e=>{
+    if (drag?.id!==e.pointerId) return;
+    // Some input devices coalesce a short drag into just down and up.
+    if (!drag.moved) moveWindow(e);
+    drag=null;
+  },true);
+  for (const type of ['pointercancel','blur']) window.addEventListener(type,()=>{drag=null;});
   const sync = new MutationObserver(() => {
     $('.app').inert = !$('#inboxShade').hidden || $('#pinOverlay').classList.contains('show');
     if (overlayOpen()) hideAllTabViews();
@@ -222,10 +244,13 @@ function initShell() {
   initOrion();
   function renderUpdates(state) {
     $('.s-version').textContent = 'RAM Browser · ' + state.version;
+    $('#updateHeading').textContent = state.local ? 'Local app updates' : 'Automatic app updates';
+    $('#autoUpdates').parentElement.hidden = $('#updateHint').hidden = !!state.local;
     $('#autoUpdates').disabled = !state.available;
     $('#autoUpdates').checked = state.enabled;
-    $('#updateStatus').textContent = state.message;
+    $('#updateStatus').textContent = state.local || state.message;
   }
+  $('[data-section="about"]').addEventListener('click',()=>phantom.updates.status().then(renderUpdates));
   phantom.updates.status().then(renderUpdates);
   phantom.updates.onChange(renderUpdates);
   $('#autoUpdates').onchange = async e => {

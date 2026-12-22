@@ -1,6 +1,9 @@
-appId: com.rambrowser.app
-productName: Ram Browser
-copyright: "Copyright © 2026 Ram Browser"
+# Preserve the installed workspace identity and its isolated sessions.
+appId: com.rambrowser.discord
+extraMetadata:
+  ramWorkspace: discord
+productName: RAM Browser
+copyright: "Copyright © 2026 RAM Browser"
 
 # Include only the files that ship in the package
 files:
@@ -47,7 +50,7 @@ mac:
   icon: build/icon.icns
 
 dmg:
-  title: "Ram Browser ${version}"
+  title: "RAM Browser ${version}"
   background: build/dmg-background.png
   window:
     width: 660

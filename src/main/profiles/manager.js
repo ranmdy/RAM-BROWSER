@@ -37,7 +37,16 @@ async function migrateKeys(index) {
 }
 
 let profilesRoot;  // set via init()
-let indexCache = null;
+// Atomic renames protect individual writes. Serialize the full read/modify/
+// write cycle too, so two windows cannot publish competing stale indexes.
+let indexWrites=Promise.resolve();
+function serialIndexMutation(fn) {
+  return (...args)=>{
+    const result=indexWrites.then(()=>fn(...args));
+    indexWrites=result.catch(()=>{});
+    return result;
+  };
+}
 
 const DEFAULT_PROFILE_NAME = 'Personal';
 const DEFAULT_PROFILE_COLOR = '#a78bfa';
@@ -71,19 +80,16 @@ async function loadIndex() {
   const indexPath = path.join(profilesRoot, 'profiles-index.json');
   try {
     const raw = await fs.readFile(indexPath, 'utf8');
-    indexCache = JSON.parse(raw);
-    return indexCache;
+    return JSON.parse(raw);
   } catch (err) {
     // Never replace an existing profile index after a read or parse failure.
     if (err.code !== 'ENOENT') throw err;
-    indexCache = { version: 1, activeUuid: null, profiles: [] };
-    return indexCache;
+    return { version: 1, activeUuid: null, profiles: [] };
   }
 }
 
 async function saveIndex(index) {
   await replaceFile(path.join(profilesRoot, 'profiles-index.json'), JSON.stringify(index, null, 2));
-  indexCache = index;
 }
 
 // ── profile CRUD ──────────────────────────────────────────────────────────────
@@ -226,6 +232,8 @@ async function switchProfile(uuid, pin, verified) {
       const targetUuid = profile.decoyTargetUuid;
       if (targetUuid) {
         const targetProfile = await getProfile(targetUuid);
+        if (!targetProfile || targetProfile.hasPin || targetUuid===uuid)
+          return {result:'invalid-pin',profile:null,key:null};
         const targetKey = await resolveKey(targetProfile, null);
         // Ghost-mode consistency: heal the decoy target's prefs the same
         // way a real unlock would.
@@ -296,6 +304,9 @@ async function updateProfile(uuid, updates) {
     const key = await resolveKey(profile, null);
     if (key) {
       const prefs = await readPrefs(uuid, key);
+      // The index is authoritative for the name and color. Preserve the
+      // encrypted file if it could not be read during this metadata change.
+      if (!Object.keys(prefs).length) return;
       if (updates.name) prefs.name = updates.name;
       if (updates.color) prefs.color = updates.color;
       await writePrefs(uuid, prefs, key);
@@ -381,11 +392,12 @@ async function writePrefs(uuid, prefs, key) {
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-async function activateProfile(uuid) {
+const activateProfile=serialIndexMutation(async uuid=>{
   const index = await loadIndex();
+  if (!index.profiles.some(p=>p.uuid===uuid)) throw Error('Profile no longer exists');
   index.activeUuid = uuid;
   await saveIndex(index);
-}
+});
 
 async function resolveKey(profile) {
   if (!profile || profile.hasPin) return null;
@@ -446,13 +458,14 @@ async function unlockHiddenProfile(phrase) {
 
 module.exports = {
   init,
-  createProfile,
+  createProfile:serialIndexMutation(createProfile),
   listProfiles,
   getProfile,
   getActiveProfile,
   switchProfile,
-  deleteProfile,
-  updateProfile,
+  deleteProfile:serialIndexMutation(deleteProfile),
+  updateProfile:serialIndexMutation(updateProfile),
+  flush:()=>indexWrites,
   readPrefs,
   writePrefs,
   healPrefs,

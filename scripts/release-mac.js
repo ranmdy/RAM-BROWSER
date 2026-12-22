@@ -15,7 +15,7 @@ function release() {
     '--mac','zip','--arm64','--publish','never','-c.forceCodeSigning=true',
     '-c.mac.notarize=true','-c.directories.output='+output
   ],{stdio:'inherit'});
-  const bundle = path.join(output,'mac-arm64','Ram Browser.app');
+  const bundle = path.join(output,'mac-arm64','RAM Browser.app');
   execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',bundle],{stdio:'inherit'});
   execFileSync('/usr/bin/xcrun',['stapler','validate',bundle],{stdio:'inherit'});
   execFileSync('/usr/sbin/spctl',['--assess','--type','execute',bundle],{stdio:'inherit'});

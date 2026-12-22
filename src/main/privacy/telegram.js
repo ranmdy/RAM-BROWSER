@@ -69,6 +69,7 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
     timer=null;
     for (const controller of active) controller.abort();
     active.clear();
+    for (const item of pending) item.confirm?.(false);
     pending=[];
     sending=false;
     status='';
@@ -99,6 +100,9 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
     const batch=[];
     let length=0;
     while (pending.length && length+pending[0].text.length+2<=4000) {
+      // A diagnostic receipt must cover only its own samples. Never mix
+      // real alerts into a test message, even in the same batching interval.
+      if (batch.length && !!pending[0].confirm !== !!batch[0].confirm) break;
       const item=pending.shift();
       batch.push(item);
       length+=item.text.length+2;
@@ -107,25 +111,31 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
     // Telegram permits ~1 message/second per chat and 20/minute per group.
     next=now()+(/^[1-9]/.test(config.chat) ? 1100 : 3100);
     const result=await deliver(config,batch.map(item=>item.text).join('\n\n'));
+    for (const item of batch) item.confirm?.(generation===ticket && result.ok);
     if (generation!==ticket) return;
     sending=false;
     if (result.retry) {
       next=Math.max(next,now()+1000*Math.min(result.retry,86400));
-      if (result.retry<=60 && batch.every(item=>!item.retried)) {
+      if (result.retry<=60 && batch.every(item=>!item.retried && !item.confirm)) {
         for (const item of batch) item.retried=true;
-        pending=batch.concat(pending).slice(0,100);
+        pending=batch.concat(pending);
+        for (const item of pending.splice(100)) item.confirm?.(false);
       }
     }
     report(result.ok ? 'Last delivery confirmed by Telegram.' : result.error);
     schedule();
   }
-  function forward(alert) {
-    if (!config?.enabled) return;
-    if (pending.length>=100) { report('Telegram queue full. Some alerts were skipped.'); return; }
-    pending.push({text:formatAlert(alert,config.previews)});
+  function forward(alert,tracked=false) {
+    if (!config?.enabled) return false;
+    if (pending.length>=100) { report('Telegram queue full. Some alerts were skipped.'); return false; }
+    const item={text:formatAlert(alert,config.previews)};
+    const receipt=tracked && new Promise(resolve=>{ item.confirm=resolve; });
+    pending.push(item);
     schedule();
+    return receipt;
   }
   return {state,configure,stop,forward,
+    idle:()=>!pending.length && !sending && !active.size && next-now()<=3100,
     parse:value=>settings(value,config),
     test:destination=>deliver(destination,testText)
   };

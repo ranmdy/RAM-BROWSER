@@ -25,7 +25,10 @@ const shellURL = pathToFileURL(path.join(__dirname, '../../phantom-browser-ui.ht
 // ── containers ────────────────────────────────────────────────────────────────
 const { CONTAINERS, HOUR, validInterval, partitionsFor: makePartitions, policyFor } = require('./privacy/session-policy');
 const discord = require('./privacy/discord-workspace');
-const discordWorkspace = require('../../package.json').ramWorkspace === 'discord';
+// The shipping app includes the multi-account workspace. Plain test fixtures
+// can still exercise the five-container defaults without opening 20 pages.
+const discordWorkspace = require('../../package.json').ramWorkspace === 'discord' ||
+  (!app.isPackaged && process.env.NODE_ENV !== 'test' && process.platform === 'darwin');
 const sessionNames = discordWorkspace ? [...discord.slots.map(slot=>slot.id),'finance'] : CONTAINERS;
 const partitionsFor = (uuid,remember) => makePartitions(uuid,remember,sessionNames);
 const PARTITIONS = partitionsFor(null, false);
@@ -39,7 +42,9 @@ let quitting = false;
 // Test hook: point userData at a scratch dir so e2e runs never touch the
 // real profiles/prefs on this machine.
 if (discordWorkspace) {
-  app.setName('RAM Discord');
+  // Electron 45 derives the macOS Keychain service from the pre-ready name.
+  // Preserve the previous identity and data path without migrating secrets.
+  app.setName(process.platform === 'darwin' ? 'RAM Discord' : 'RAM Browser');
   const root = process.env.RAM_USER_DATA || path.join(app.getPath('appData'),'RAM Discord');
   require('node:fs').mkdirSync(root,{recursive:true,mode:0o700});
   app.setPath('userData',root);
@@ -52,7 +57,7 @@ app.on('second-instance', () => {
   if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
 });
 
-const { createUpdates } = require('./updates');
+const { createUpdates, localUpdateStatus } = require('./updates');
 const updates = createUpdates({
   app, updater:require('electron').autoUpdater,
   notify:status => broadcast('updates:state',status)
@@ -161,6 +166,28 @@ function winStateFor(webContents) {
   return win ? windows.get(win.id) : null;
 }
 
+// The grip belongs to the local shell. Keep it reachable across monitors,
+// including displays positioned to the left of the primary display.
+listen('window:move',(event,x,y)=>{
+  const win=winStateFor(event.sender).win;
+  if (![x,y].every(n=>Number.isInteger(n) && Math.abs(n)<100000) ||
+      win.isDestroyed() || win.isFullScreen() || win.isMaximized() || !win.isMovable()) return;
+  const [width]=win.getSize();
+  const point={x:x+width-28,y:y+22};
+  const area=require('electron').screen.getDisplayNearestPoint(point).workArea;
+  win.setPosition(Math.max(area.x-width+56,Math.min(x,area.x+area.width-width)),
+    Math.max(area.y,Math.min(y,area.y+area.height-40)));
+});
+
+listen('window:resize',(event,width,height)=>{
+  const win=winStateFor(event.sender).win;
+  if (![width,height].every(n=>Number.isInteger(n) && Math.abs(n)<100000) ||
+      win.isDestroyed() || win.isFullScreen() || win.isMaximized() || !win.isResizable()) return;
+  const [minWidth,minHeight]=win.getMinimumSize();
+  const area=require('electron').screen.getDisplayMatching(win.getBounds()).workArea;
+  win.setSize(Math.max(minWidth,Math.min(width,area.width)),Math.max(minHeight,Math.min(height,area.height)));
+});
+
 // Reverse lookup: which window owns the tab hosting this webContents?
 function winStateForTabContents(webContents) {
   for (const ws of windows.values()) {
@@ -198,7 +225,6 @@ let vaultTimedTimer = null;    // NodeJS.Timeout for timed auto-revoke
 let activeProfileUuid = null;
 let activeProfileKey = null;  // key of the active profile (PIN-derived keys only exist post-unlock)
 let activeProfileIsDecoy = false;
-let activeProfileIsHidden = false;
 let activeProfileHasPin = false; // PIN-less profiles must never be PIN-locked (unlockable = panic-wipe trap)
 let activeProfileName = '';
 let activeProfileColor = '';
@@ -295,8 +321,13 @@ handle('telegram:manage',(e,action,input)=>{
   });
 });
 function inboxChanged() {
-  if (discordWorkspace) sendGlobalProfileWindows('discord:inbox-changed',
-    isScreenLocked || desktop.locked() || !profileSessionReady() ? null : inbox.unread());
+  if (!discordWorkspace) return;
+  const hidden=isScreenLocked || desktop.locked() || !profileSessionReady();
+  for (const ws of windows.values()) {
+    if (ws.profile || ws.win.isDestroyed()) continue;
+    ws.win.webContents.send('discord:inbox-changed',hidden ? null :
+      {unread:inbox.unread(),badges:inbox.badges(ws.tabViews)});
+  }
 }
 function clearInbox() {
   inbox.clear();
@@ -305,7 +336,7 @@ function clearInbox() {
 function workspaceState(ws) {
   if (!discordWorkspace || !alertState(ws).writable || desktop.locked()) return null;
   return {...workspacePrefs,owner:activeProfileUuid,index:ws.part,
-    divided:workspaceParts?.length===4,unread:inbox.unread()};
+    divided:workspaceParts?.length===4,unread:inbox.unread(),badges:inbox.badges(ws.tabViews)};
 }
 handle('discord:workspace',e=>workspaceState(winStateFor(e.sender)));
 handle('discord:configure',(e,value)=>pinGuard.queue(async()=>{
@@ -330,7 +361,15 @@ handle('discord:configure',(e,value)=>pinGuard.queue(async()=>{
   return workspaceState(ws);
 }));
 handle('discord:inbox',(e,action,id)=>{
-  if (!workspaceState(winStateFor(e.sender))) return null;
+  const ws=winStateFor(e.sender);
+  if (!workspaceState(ws)) return null;
+  if (action==='seen') {
+    const view=ws.tabViews.get(id);
+    if (!view) return false;
+    inbox.seen(view);
+    inboxChanged();
+    return true;
+  }
   if (action==='open') {
     const ok=inbox.open(id);
     inboxChanged();
@@ -429,8 +468,7 @@ ipcMain.on('private-alert:signal', (e,payload) => {
 });
 // Exercise two real tab registrations without interacting with Discord or
 // running page scripts. The renderer cannot supply notification content.
-handle('discord:test-pair',(e,id)=>{
-  if (!workspaceState(winStateFor(e.sender)) || !alertPrefs.enabled) return false;
+function discordPair(id) {
   const targets = new Map();
   for (const [wc,registration] of alertTabs) {
     const tab = eligibleDiscordTab(wc);
@@ -438,20 +476,83 @@ handle('discord:test-pair',(e,id)=>{
     const slot = discord.slots.find(s=>tab.ws.partitions.get(s.id)===tab.ws.tabViews.get(tab.tabId).__ramPartition);
     if (slot) targets.set(slot.id,{tab,wc,registration});
   }
-  const first=targets.get(id);
-  if (!first || targets.size<2) return false;
+  const first=id===undefined ? targets.values().next().value : targets.get(id);
+  if (!first || targets.size<2) return null;
   const second=[...targets.values()].find(t=>t.tab.ws!==first.tab.ws) ||
     [...targets.values()].find(t=>t!==first);
-  for (const [index,t] of [first,second].entries()) {
-    showDiscordAlert(t.tab,t.wc,t.registration,{title:'Test alert '+(index+1),body:'Sample notification from RAM Discord.'},true);
+  return [first,second];
+}
+function samplePair(pair,mode) {
+  return pair.map(({tab,wc,registration},i)=>showDiscordAlert(tab,wc,registration,
+    {title:'Test alert '+(i+1),body:'Sample notification from RAM Browser.'},mode));
+}
+// Only a native menu choice can trigger this operation. Neither content nor
+// destination is supplied by a web page or a launch argument.
+let testingTelegram=false;
+async function testTelegramAndLock(win) {
+  const ws=win && windows.get(win.id);
+  if (testingTelegram || !workspaceState(ws)) return;
+  testingTelegram=true;
+  const report=message=>{
+    if (process.argv.includes('--discord-startup-summary')) console.info('RAM pair · '+message);
+  };
+  const explain=message=>{
+    report(message);
+    if (workspaceState(ws)) return dialog.showMessageBox(win,{message,buttons:['OK']});
+  };
+  try {
+    const {revision,enabled}=telegram.state();
+    if (!enabled) return await explain('Save a bot and enable forwarding in Settings → Telegram first.');
+    if (!activeProfileHasPin || !alertPrefs.locked)
+      return await explain('Set a PIN and enable alerts while RAM is locked in Settings → Notifications first.');
+    if (!telegramAllowed()) return await explain('RAM routing is blocking Telegram. Check your connection.');
+    const pair=discordPair();
+    if (!pair) return await explain('Wait for two Discord tabs to finish loading and try again.');
+    const epoch=sessionEpoch;
+    const current=locked=>sessionEpoch===epoch+Number(locked) && isScreenLocked===locked &&
+      !desktop.locked() && activeProfileHasPin && alertPrefs.locked && telegramAllowed() &&
+      telegram.state().revision===revision && pair.every(({wc,registration})=>
+        eligibleDiscordTab(wc) && alertTabs.get(wc)===registration && wc.mainFrame===registration.frame);
+    const {response}=await dialog.showMessageBox(win,{
+      message:'Send two test alerts, then lock RAM and send two more?',
+      detail:'The saved Telegram chat will receive a pair of samples using your current preview settings, then two private alerts. Leave RAM locked for at least 10 seconds. Your Discord chats stay untouched.',
+      buttons:['Test and Lock','Cancel'],defaultId:1,cancelId:1
+    });
+    if (response!==0) return;
+    for (const locked of [false,true]) {
+      if (locked) {
+        // Let the first cards display and any unrelated alerts drain before
+        // locking, which cancels all pending unlocked deliveries.
+        await new Promise(resolve=>setTimeout(resolve,4500));
+        if (!current(false) || !telegram.idle()) return await explain('Test stopped before lock. RAM or its delivery queue changed.');
+        lockGlobal('manual');
+        await new Promise(resolve=>setTimeout(resolve,700));
+      }
+      if (!current(locked) || !telegram.idle()) return await explain('Test stopped. Check the session and delivery queue.');
+      const results=await Promise.all(samplePair(pair,'telegram-test'));
+      const ok=results.every(Boolean);
+      report((locked?'locked':'unlocked')+' · '+(ok?'2 accepted':'delivery unconfirmed'));
+      if (!ok) {
+        if (current(locked)) await explain(telegram.state().status || 'Telegram did not confirm the test.');
+        return;
+      }
+    }
+  } finally {
+    testingTelegram=false;
   }
+}
+handle('discord:test-pair',(e,id)=>{
+  if (!workspaceState(winStateFor(e.sender)) || !alertPrefs.enabled || typeof id!=='string') return false;
+  const pair=discordPair(id);
+  if (!pair) return false;
+  samplePair(pair,'local');
   return true;
 });
-function showDiscordAlert(tab, wc, registration, payload, localTest=false) {
+function showDiscordAlert(tab, wc, registration, payload, mode='normal') {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
   const previews = canPreviewAlerts();
-  const details = previews ? discordDetails(payload,wc.getTitle()) : null;
+  const details = previews ? discordDetails(payload,mode==='normal' ? wc.getTitle() : '') : null;
   if (previews && !details) return;
   const illustrated = desktop.available(alertPrefs);
   const slot = discordWorkspace && discord.slots.find(s=>ws.partitions.get(s.id)===ws.tabViews.get(tabId)?.__ramPartition);
@@ -460,10 +561,10 @@ function showDiscordAlert(tab, wc, registration, payload, localTest=false) {
   const windowNumber = workspaceParts?.length===4 && ws.part!==null ? ws.part+1 : 1;
   const source = slot ? 'Window '+windowNumber+' · '+(custom?.name || slot.short) : '';
   if (slot && details) details.source = source;
-  if (!localTest) telegram.forward({
+  const delivery = mode!=='local' && telegram.forward({
     source:source ? 'Discord · '+source : 'Discord notification',
     heading:details?.heading,detail:details?.detail,redacted:!previews
-  });
+  },mode==='telegram-test');
   const open = () => {
     if (!valid() || ws.win.isDestroyed()) return false;
     if (ws.win.isMinimized()) ws.win.restore();
@@ -472,12 +573,14 @@ function showDiscordAlert(tab, wc, registration, payload, localTest=false) {
     if (!isScreenLocked) ws.win.webContents.send('private-alert:open',tabId);
     return true;
   };
+  const view=ws.tabViews.get(tabId);
+  const viewing=!isScreenLocked && !desktop.locked() && ws.win.isFocused() &&
+    ws.win.contentView.children.includes(view);
   const entry = slot && inbox.add({
     source,art:style.art,heading:details?.heading || 'Private notification',detail:details?.detail || ''
-  },open);
+  },open,viewing ? null : view);
   if (entry) inboxChanged();
   ws.win.webContents.send('private-alert:event',{
-    tabId:slot && !isScreenLocked ? tabId : undefined,
     art:style.art,desktop:illustrated,details:illustrated ? null : details
   });
   alerts.show({
@@ -492,6 +595,7 @@ function showDiscordAlert(tab, wc, registration, payload, localTest=false) {
       if (valid() && !isScreenLocked) ws.win.webContents.send('private-alert:event',{failed:true});
     }
   });
+  return delivery;
 }
 handle('private-alert:get', e => alertState(winStateFor(e.sender)));
 handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
@@ -614,7 +718,7 @@ function getPrivacyReport() {
 }
 
 // ── chromium flags ────────────────────────────────────────────────────────────
-if (!discordWorkspace) app.setName('Ram Browser');
+if (!discordWorkspace) app.setName('RAM Browser');
 app.commandLine.appendSwitch('disable-features', 'AutofillServerCommunication,BatteryStatusManager,WebXR,GenericSensor');
 app.commandLine.appendSwitch('dns-prefetch-disable');
 app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
@@ -892,7 +996,6 @@ async function activateProfile(profile, key) {
   activeProfileName = profile.name || 'Anonymous';
   activeProfileColor = profile.color || '';
   activeProfileHasPin = Boolean(profile.hasPin);
-  activeProfileIsHidden = Boolean(profile.hidden);
   // Reset vault to locked on every profile switch (feature #56 — prevent bleed)
   setVaultMode('locked');
   // Reset privacy report counters so each profile starts clean
@@ -1021,6 +1124,8 @@ async function createBrowserWindow(profile = null, part = null) {
     // screen quadrants on a laptop display (900x620 forced overlap).
     minWidth: 500,
     minHeight: 400,
+    movable: true,
+    resizable: true,
     // Native macOS traffic lights (with the system Move & Resize / tiling
     // menu) inset into the custom toolbar; no title bar chrome.
     titleBarStyle: 'hidden',
@@ -1029,7 +1134,7 @@ async function createBrowserWindow(profile = null, part = null) {
     // Window icon for Linux/Windows dev runs (macOS ignores this; packaged
     // builds use the platform icon from electron-builder)
     icon: path.join(__dirname, '../assets/ram.png'),
-    title: profile ? `Ram Browser — ${profile.name}` : 'Ram Browser',
+    title: profile ? `RAM Browser — ${profile.name}` : 'RAM Browser',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1458,13 +1563,13 @@ function buildAppMenu(profiles = []) {
     }));
   const template = [
     {
-      label: 'Ram Browser',
+      label: 'RAM Browser',
       submenu: [
-        { label: 'About Ram Browser', role: 'about' },
+        { label: 'About RAM Browser', role: 'about' },
         { type: 'separator' },
         { label: 'Settings', accelerator: 'CommandOrControl+,', click: () => send('menu:settings') },
         { type: 'separator' },
-        { label: 'Quit Ram Browser', role: 'quit' }
+        { label: 'Quit RAM Browser', role: 'quit' }
       ]
     },
     {
@@ -1526,6 +1631,8 @@ function buildAppMenu(profiles = []) {
       submenu: [
         { label: 'Panic — Clear Browsing Session', accelerator: 'CommandOrControl+Shift+X', click: () => send('menu:panic') },
         { label: 'Lock Now', accelerator: 'CommandOrControl+Shift+L', click: () => activeProfileHasPin ? lockGlobal('manual') : send('menu:lock') },
+        ...discordWorkspace ? [{ label:'Test Telegram and Lock…', id:'test-telegram-lock',
+          click:(_item,win)=>testTelegramAndLock(win || mainWindow) }] : [],
         { label: 'Privacy Controls', accelerator: 'CommandOrControl+Shift+P', click: () => send('menu:privacy') },
         { label: 'Screenshot Tool', accelerator: 'CommandOrControl+Shift+S', click: () => send('menu:screenshot') }
       ]
@@ -1554,6 +1661,8 @@ async function refreshAppMenu() {
 }
 
 app.whenReady().then(async () => {
+  app.setName('RAM Browser');
+  if (process.platform === 'darwin') app.setAboutPanelOptions({applicationName:'RAM Browser'});
   // Separate in-memory network context. It shares RAM's routing decisions
   // with browsing sessions but never their cookies, extensions or cache.
   telegramStore=session.fromPartition('ram-telegram',{cache:false});
@@ -1619,7 +1728,7 @@ app.whenReady().then(async () => {
         if (view.discordLoaded && !wc.isDestroyed() && !wc.isLoadingMainFrame() && isDiscord(wc.getURL()) &&
             alertTabs.has(wc) && wc.session.isPersistent()) loaded.add(wc.session);
       }
-      console.info('RAM Discord startup · '+shells.length+' windows · persistent Discord sessions ready · '+loaded.size);
+      console.info('RAM Browser startup · '+shells.length+' windows · persistent Discord sessions ready · '+loaded.size);
       if (loaded.size===discord.slots.length) clearInterval(timer);
     },2000);
   }
@@ -1694,6 +1803,7 @@ app.on('before-quit', async e => {
   try {
     if (activeProfileUuid) wipeEngine.cancel(activeProfileUuid);
     await pinGuard.flush();
+    await profileManager.flush();
     await panicPromise;
     for (const uuid of pendingQuitWipes) {
       await Promise.all([clearSavedWindows(uuid),clearSnapshotFiles(profileManager.profileDir(uuid)),
@@ -1783,7 +1893,7 @@ handle('tor:enable', async () => {
 });
 handle('tor:disable', () => changeRoute(previousProxy));
 
-handle('updates:status', () => updates.status());
+handle('updates:status', async () => ({...updates.status(),local:updates.status().available ? null : await localUpdateStatus(app)}));
 handle('updates:set', (event, value) => {
   if (isScreenLocked || winStateFor(event.sender).profile || activeProfileIsDecoy) return updates.status();
   return updates.set(value);
@@ -1906,12 +2016,17 @@ function performPanic() {
     setVaultMode('locked');   // force vault to locked on panic
     // A wipe must never unlock a locked profile.
     notificationQueue.length = 0; // drop queued notifications
+    let incomplete=false;
     try {
       await Promise.all([clearManagedStorage(), clearActiveSnapshot()]);
+    } catch(error) {
+      incomplete=true;
+      throw error;
     } finally {
       resetPrivacyReport();
       closeProfileWindows();
       sendGlobalProfileWindows('privacy:panic-triggered');
+      if (incomplete) sendGlobalProfileWindows('wipe:failed');
     }
   })().finally(() => {
     panicPromise = null;
@@ -2051,6 +2166,7 @@ handleAuth('wipe:set-interval', async (e, {hours}) => {
   } else if (activeProfileKey) {
     const key = activeProfileKey;
     const prefs = await profileManager.readPrefs(uuid,key);
+    if (!Object.keys(prefs).length) return {ok:false,error:'Could not read the profile. Wipe interval unchanged.'};
     await profileManager.writePrefs(uuid,{...prefs,wipeIntervalMs:ms},key);
   }
   if (uuid !== activeProfileUuid || epoch !== sessionEpoch) return {ok:false};
@@ -2146,9 +2262,12 @@ handle('profiles:active', async (e) => {
   };
 });
 
-handleAuth('profiles:update', async (_e, { uuid, updates }) => {
-  const allowed = ['name','color','dashboardWidgets'];
-  await profileManager.updateProfile(uuid,Object.fromEntries(Object.entries(updates).filter(([key]) => allowed.includes(key))));
+handleAuth('profiles:update', async (e, { uuid, updates }) => {
+  if ((winStateFor(e.sender).profile?.uuid || activeProfileUuid)!==uuid) return {ok:false};
+  const allowed=Object.fromEntries(Object.entries(updates).filter(([key])=>['name','color'].includes(key)));
+  if (typeof updates.dashboardWidgets?.wStatusStrip==='boolean')
+    allowed.dashboardWidgets={wStatusStrip:updates.dashboardWidgets.wStatusStrip};
+  await profileManager.updateProfile(uuid,allowed);
   refreshAppMenu().catch(() => {});
   return { ok: true };
 });
@@ -2160,7 +2279,8 @@ async function keyForProfile(profile) {
   return profileManager.resolveKey(profile);
 }
 
-handle('profiles:get-prefs', async (_e, { uuid }) => {
+handle('profiles:get-prefs', async (e, { uuid }) => {
+  if ((winStateFor(e.sender).profile?.uuid || activeProfileUuid)!==uuid) return null;
   const profile = await profileManager.getProfile(uuid);
   if (!profile) return null;
   const key = await keyForProfile(profile);
@@ -2169,6 +2289,7 @@ handle('profiles:get-prefs', async (_e, { uuid }) => {
   // The bot token is write-only from the renderer, including the general
   // preferences bridge used by the dashboard.
   delete prefs.telegram;
+  if (profile.dashboardWidgets) prefs.dashboardWidgets=profile.dashboardWidgets;
   return prefs;
 });
 
@@ -2178,6 +2299,7 @@ handleAuth('profiles:set-homepage', async (_e, { uuid, url }) => {
   const key = await keyForProfile(profile);
   if (!key) return { ok: false };
   const prefs = await profileManager.readPrefs(uuid, key);
+  if (!Object.keys(prefs).length) return {ok:false};
   prefs.homepageUrl = url || null;
   await profileManager.writePrefs(uuid, prefs, key);
   return { ok: true };
@@ -2282,16 +2404,18 @@ handleAuth('pin:set', async (e, { uuid, pin, current }) => {
     try { prefs = await profileManager.readPrefs(uuid, oldKey); } catch {}
   }
 
-  await tabSnapshotManager?.flush();
+  if (!prefs || !Object.keys(prefs).length)
+    return {ok:false,error:'Could not read profile settings. The PIN was left unchanged.'};
+  const snapshots = tabSnapshotManager || createSnapshotManager(dir,oldKey);
+  if ((await snapshots.read())?.unavailable)
+    return {ok:false,error:'Could not read saved tabs. The PIN was left unchanged.'};
   const newKey = await setPin(dir, pin);
 
   // Re-encrypt prefs under the PIN-derived key and destroy the stored key
   // material — leaving keySafe/keyBase64 in the index would let anyone
   // recover the profile key without the PIN (defeats PIN-at-rest protection).
 
-  if (prefs && Object.keys(prefs).length) {
-    await profileManager.writePrefs(uuid, prefs, newKey);
-  }
+  await profileManager.writePrefs(uuid, prefs, newKey);
   await profileManager.updateProfile(uuid, {
     hasPin: true,
     // Dot count for the PIN overlay. Length (4–6) is weak metadata; the
@@ -2300,12 +2424,11 @@ handleAuth('pin:set', async (e, { uuid, pin, current }) => {
     keySafe: null
   });
 
-  // Re-encrypt the existing tab snapshot under the PIN-derived key so
-  // startup tab restore keeps working. rekey() clears the snapshot if the
-  // old blob can't be decrypted, so a stale undecryptable file never lingers.
+  // Stay on the same write queue, including changes received while setting the PIN.
+  let tabsFailed = false;
   if (oldKey) {
     orion.rekey(dir,oldKey,newKey);
-    try { await createSnapshotManager(dir, oldKey).rekey(oldKey, newKey); } catch {}
+    try { await snapshots.rekey(oldKey,newKey); } catch { tabsFailed = true; }
   }
 
   // Keep the live session working with the new key
@@ -2313,7 +2436,7 @@ handleAuth('pin:set', async (e, { uuid, pin, current }) => {
     activeProfileKey = newKey;
     activeProfileHasPin = true;
     sendGlobalProfileWindows('profile:active', {uuid,name:activeProfileName,color:activeProfileColor,hasPin:true,pinLength:String(pin).length});
-    tabSnapshotManager = createSnapshotManager(dir, newKey);
+    tabSnapshotManager = snapshots;
   }
 
   // Profile gained a PIN — it must leave the New Profile Window submenu,
@@ -2322,7 +2445,7 @@ handleAuth('pin:set', async (e, { uuid, pin, current }) => {
   for (const ws of [...windows.values()]) {
     if (ws.profile?.uuid === uuid) { try { ws.win.close(); } catch {} }
   }
-  return { ok: true };
+  return { ok: true, ...(tabsFailed ? {tabsFailed:true} : {}) };
 });
 
 handleAuth('pin:set-decoy', async (e, { uuid, pin, current }) => {
@@ -2400,12 +2523,13 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   }
   if (checked.result === 'valid' && !proxyUrl && !routingError) await ghost.resume();
   if (lockEpoch !== epoch || quitting || panicPromise) return { result:'busy', error:'Unlock interrupted. Please try again.' };
+  const wasGloballyLocked=isScreenLocked;
   isScreenLocked = false;
+  if (wasGloballyLocked) for (const ws of windows.values()) {
+    if (!ws.profile && !ws.win.isDestroyed() && ws.win.webContents!==e.sender)
+      ws.win.webContents.send('security:unlocked');
+  }
   if (discordWorkspace) {
-    for (const ws of windows.values()) {
-      if (!ws.profile && !ws.win.isDestroyed() && ws.win.webContents!==e.sender)
-        ws.win.webContents.send('discord:unlocked');
-    }
     sendGlobalProfileWindows('discord:workspace-changed');
     inboxChanged();
   }
@@ -2441,6 +2565,7 @@ handle('tabs:restore', async e => {
       const manager=tabSnapshotManager;
       const snapshot=await manager.read();
       if (isScreenLocked || manager!==tabSnapshotManager || resetting || panicPromise || ws.win.isDestroyed()) return null;
+      if (snapshot?.unavailable) return snapshot;
       workspaceParts=discord.distribute(snapshot,workspacePrefs.split);
       for (let i=1;i<workspaceParts.length;i++) {
         if (workspaceParts[i].tabs.length && ![...windows.values()].some(w=>w.part===i))
@@ -2478,7 +2603,8 @@ handle('screenshot:capture', async (e) => {
   return frame;
 });
 
-handle('screenshot:save', async (_e, { dataUrl, filePath }) => {
+handle('screenshot:save', async (e, { dataUrl }) => {
+  const epoch=sessionEpoch;
   try {
     // Strip EXIF and metadata before saving
     const cleanDataUrl = stripDataUrlMetadata(dataUrl);
@@ -2489,7 +2615,8 @@ handle('screenshot:save', async (_e, { dataUrl, filePath }) => {
       defaultPath: `ram-screenshot-${Date.now()}.png`,
       filters: [{ name: 'PNG Image', extensions: ['png'] }]
     })).filePath;
-    if (!target) return { ok: false, reason: 'cancelled' };
+    if (!target || epoch!==sessionEpoch || isScreenLocked || resetting || quitting ||
+        panicPromise || e.sender.isDestroyed()) return { ok: false, reason: 'cancelled' };
     await require('node:fs/promises').writeFile(target, buf);
     return { ok: true, filePath: target };
   } catch (err) {

@@ -85,3 +85,25 @@ test('rate limits are respected and an in-flight test can be cancelled on lock',
   assert.equal(answer.ok,false);
   assert.equal(JSON.stringify(answer).includes(token),false);
 });
+test('two-tab receipts exclude unrelated messages and fail closed on rejection or reset',async()=>{
+  const sent=[];
+  const relay=createRelay({canSend:()=>true,fetch:async(_,options)=>{
+    const text=JSON.parse(options.body).text;
+    sent.push(text);
+    return text==='Rejected' ? {status:403,ok:false,json:async()=>({ok:false})} : ok();
+  }});
+  relay.configure(config);
+  const first=relay.forward({source:'A'},true);
+  const second=relay.forward({source:'B'},true);
+  relay.forward({source:'Unrelated'});
+  assert.deepEqual(await Promise.all([first,second]),[true,true]);
+  assert.deepEqual(sent,['A\n\nB']);
+  assert.equal(relay.idle(),false);
+  relay.configure(config);
+  assert.equal(await relay.forward({source:'Rejected'},true),false);
+  const pending=relay.forward({source:'Cancelled'},true);
+  relay.configure({...config,chat:'76543'});
+  assert.equal(await pending,false);
+  assert.equal(relay.idle(),true);
+  assert.deepEqual(sent,['A\n\nB','Rejected']);
+});

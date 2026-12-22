@@ -14,8 +14,7 @@ contextBridge.exposeInMainWorld('phantom', {
     testPair: id => ipcRenderer.invoke('discord:test-pair',id),
     inbox: (action,id) => ipcRenderer.invoke('discord:inbox',action,id),
     onChange: cb => ipcRenderer.on('discord:workspace-changed',()=>cb()),
-    onInbox: cb => ipcRenderer.on('discord:inbox-changed',(_e,count)=>cb(count)),
-    onUnlock: cb => ipcRenderer.on('discord:unlocked',()=>cb())
+    onInbox: cb => ipcRenderer.on('discord:inbox-changed',(_e,state)=>cb(state))
   },
   telegram: {
     get:()=>ipcRenderer.invoke('telegram:get'),
@@ -58,6 +57,8 @@ contextBridge.exposeInMainWorld('phantom', {
   },
   // ── window state ─────────────────────────────────────────────────────────────
   window: {
+    resize: (width,height) => ipcRenderer.send('window:resize',width,height),
+    move: (x,y) => ipcRenderer.send('window:move',x,y),
     onFullScreen: (cb) => ipcRenderer.on('window:fullscreen', (_e, on) => cb(on))
   },
 
@@ -183,6 +184,7 @@ contextBridge.exposeInMainWorld('phantom', {
 
   // ── security ─────────────────────────────────────────────────────────────────
   security: {
+    onUnlock: cb => ipcRenderer.on('security:unlocked',()=>cb()),
     setContentProtection: (enabled) => ipcRenderer.invoke('security:set-content-protection', enabled),
     captureScreen:        ()         => ipcRenderer.invoke('screenshot:capture'),
     saveScreenshot:       (dataUrl, filePath) => ipcRenderer.invoke('screenshot:save', { dataUrl, filePath }),

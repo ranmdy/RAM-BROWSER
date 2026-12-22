@@ -14,7 +14,7 @@
  *  5. Protection state is tracked via isContentProtectionEnabled()
  */
 
-const { describe, it, before, after, beforeEach } = require('node:test');
+const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
 // ── Mock Electron modules (screenshot.js uses desktopCapturer + powerMonitor) ─
@@ -45,7 +45,9 @@ const mockWindow = {
 
 const mockPowerMonitor = {
   _handlers: {},
+  registrations: {},
   on(event, cb) {
+    this.registrations[event]=(this.registrations[event] || 0)+1;
     this._handlers[event] = cb;
   }
 };
@@ -180,5 +182,17 @@ describe('Screenshot protection module', () => {
     screenshotModule.attach(win, { contentProtection: false, lockOnSleep: false });
     assert.equal(protectionSet, false);
     assert.equal(screenshotModule.isContentProtectionEnabled(), false);
+  });
+  it('reopening the primary window retains a single sleep listener and the latest lock policy',()=>{
+    let attempts=0;
+    screenshotModule.attach(mockWindow,{onLock:()=>assert.fail('stale handler')});
+    screenshotModule.attach(mockWindow,{onLock:()=>attempts++});
+    assert.equal(mockPowerMonitor.registrations.suspend,1);
+    assert.equal(mockPowerMonitor.registrations['lock-screen'],1);
+    mockPowerMonitor._handlers.suspend();
+    assert.equal(attempts,1);
+    screenshotModule.attach(mockWindow,{lockOnSleep:false,contentProtection:false,onLock:()=>attempts++});
+    mockPowerMonitor._handlers.suspend();
+    assert.equal(attempts,1);
   });
 });

@@ -81,7 +81,7 @@ test('rekey preserves the snapshot under the new key', async () => {
 
   // The old key must no longer decrypt it
   const stale = createSnapshotManager(dir, oldKey);
-  assert.equal(await stale.read(), null);
+  assert.deepEqual(await stale.read(), {unavailable:true});
 });
 
 test('rekey with a wrong old key clears the snapshot instead of leaving an undecryptable blob', async () => {
@@ -119,4 +119,38 @@ test('normal quit flushes the most recent queued snapshot and a wipe discards it
   await snapshot.clear();
   await snapshot.flush();
   assert.equal(await snapshot.read(),null);
+});
+
+test('an unreadable snapshot cannot be overwritten by startup or a delayed tab save', async()=>{
+  const manager=createSnapshotManager(dir,generateKey());
+  const file=path.join(dir,'tab-snapshot.enc');
+  fs.writeFileSync(file,'unreadable test data');
+  assert.deepEqual(await manager.read(),{unavailable:true});
+  manager.write([{url:''}]);
+  await manager.flush();
+  assert.equal(fs.readFileSync(file,'utf8'),'unreadable test data');
+  await manager.clear();
+  manager.write([{url:'https://after-reset.example/'}]);
+  await manager.flush();
+  assert.equal((await manager.read()).tabs[0].url,'https://after-reset.example/');
+});
+
+test('PIN rotation serializes in-flight saves and keeps the newest container list',async()=>{
+  const key=generateKey(), next=generateKey();
+  const manager=createSnapshotManager(dir,key);
+  await manager.writeDirect([{url:'https://first.example/'}]);
+  const original=manager.writeDirect.bind(manager);
+  let resume;
+  const gate=new Promise(resolve=>{resume=resolve;});
+  manager.writeDirect=async(...args)=>{await gate;return original(...args);};
+  manager.write([{url:'https://second.example/',container:'work'}]);
+  const saving=manager.flush();
+  const rotating=manager.rekey(key,next);
+  manager.write([{url:'https://last.example/',container:'social'}]);
+  const last=manager.flush();
+  resume();
+  await Promise.all([saving,rotating,last]);
+  const restored=await createSnapshotManager(dir,next).read();
+  assert.equal(restored.tabs[0].url,'https://last.example/');
+  assert.equal(restored.tabs[0].container,'social');
 });

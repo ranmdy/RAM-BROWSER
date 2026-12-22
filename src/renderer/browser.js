@@ -156,8 +156,6 @@ function updateActiveProfileChip(profile) {
   $('#unlockHiddenBtn').hidden = !!profile.isolated;
   $('#newProfileBtn').hidden = !!profile.isolated;
   const c = profile.color || '#a78bfa';
-  const sbN = $('#sbProfileName'); if (sbN) sbN.textContent = n;
-  const sbC = $('#sbProfileColor'); if (sbC) sbC.style.background = c;
   const apN = $('#activeProfileName'); if (apN) apN.textContent = n;
   const apC = $('#activeProfileColor'); if (apC) apC.style.background = c;
   const dk = $('#dashProfileKicker'); if (dk) dk.textContent = n;
@@ -189,6 +187,7 @@ async function handleProfileSwitch(uuid, hasPin, pinLength) {
 
 window.phantom?.profiles?.onSwitch?.((profile) => {
   currentProfile = profile;
+  if (!lockScreenMode) loadWidgetPrefs();
   updateActiveProfileChip(profile);
   if (!profile.hasPin) document.body.classList.remove('ghost-mode');
 });
@@ -438,7 +437,7 @@ function displayStorage(state) {
     !writable ? 'Storage settings are unavailable in this session.' :
     warning ? 'Saved sign-ins will be cleared' + (wipeOnQuit ? ' when you quit RAM' : '') +
       (hours ? (wipeOnQuit ? ' or' : '') + ' every ' + hours + (hours === 1 ? ' hour' : ' hours') : '') + '.' :
-    remember ? 'Persistent mode keeps the five containers separate. Use a profile PIN to lock RAM. Panic and Wipe Now clear saved sign-ins. CyberGhost routing is temporary.' :
+    remember ? 'Persistent mode keeps each session separate. Use a profile PIN to lock RAM. Panic and Wipe Now clear saved sign-ins. CyberGhost routing is temporary.' :
       'Private mode uses memory only for site data. Turn this on before signing in to sites you want to keep.';
   phantom.wipe.getCountdown().then(applyWipeCountdown);
 }
@@ -526,6 +525,19 @@ function hideAllTabViews() {
 
 function initSecurity() {
   if (!hasBridge) return;
+  phantom.security.onUnlock(async()=>{
+    if (!lockScreenMode) return;
+    lockScreenMode=false;
+    $('#lockedAlert').hidden=true;
+    $('#pinOverlay').classList.remove('show');
+    hideFocusBlur();
+    if (discordSlots.size) await refreshWorkspace();
+    if (awaitingStartup) await startBrowsing();
+    else for(const t of tabs.values()) if (t.deferred && slotFor(t) && isDiscordTab(t)) {
+      clearTimeout(t.pendingStart);
+      scheduleDiscordLoad(t);
+    }
+  });
   window.phantom.security.onLock(() => {
     clearScreenshot();
     lockScreenMode = true; preparePinOverlay(currentProfile?.pinLength);
@@ -541,13 +553,14 @@ function initSecurity() {
 
 // ── Tab snapshot ──────────────────────────────────────────────────────────────
 let _snapshotDebounceTimer = null;
+let restoreBlocked = false;
 function snapshotTabs() {
   // Coalesce this event loop turn. Main handles disk debounce and quit.
   clearTimeout(_snapshotDebounceTimer);
   _snapshotDebounceTimer = setTimeout(_doSnapshotTabs, 0);
 }
 function _doSnapshotTabs() {
-  if (!hasBridge || lockScreenMode) return;
+  if (!hasBridge || lockScreenMode || awaitingStartup || restoreBlocked) return;
   const remember = loadSettings().restoreTabs !== false;
   const tabArr = [...tabs.values()].filter((t) => !t.excludeFromRestore && remember).map((t) => ({ url: t.url || '', title: t.title || 'New Tab', container: t.container || 'default', deferred:!!t.deferred }));
   const activeIdx = Math.max(0, [...tabs.values()].filter(t=>!t.excludeFromRestore).findIndex((t) => t.id === activeTabId));
@@ -559,13 +572,17 @@ async function restoreTabs() {
   if (loadSettings().restoreTabs === false) return;
   try {
     const snap = await window.phantom.tabs.restore();
+    if (snap?.unavailable) throw Error('Saved tabs unavailable');
     if (!snap?.tabs?.length) return;
     if (!snap.tabs[snap.activeIndex]) snap.activeIndex = 0;
     for (const tab of tabs.values()) { tab.el?.remove(); }
     tabs.clear(); activeTabId = null;
     $('#webviewLayer').replaceChildren();
     snap.tabs.forEach((t, i) => createTab({ title: t.title || 'Tab', url: t.url || '', container: t.container || 'default', deferred:!!t.deferred, active: i === (snap.activeIndex ?? 0) }));
-  } catch {}
+  } catch {
+    restoreBlocked = true;
+    showToast('Could not restore saved tabs. Tab saving is paused. Restart to retry, or turn off tab restore in Settings to discard the saved list.',12000);
+  }
 }
 
 // ── URL helpers ───────────────────────────────────────────────────────────────
@@ -604,6 +621,26 @@ function scheduleDiscordLoad(tab) {
 }
 function isDiscordTab(tab) {
   return tab.url?.startsWith('https://discord.com/') && (discordContainers.includes(tab.container) || !!slotFor(tab));
+}
+
+// A title count can describe activity in a muted channel. Use it only for
+// the tab strip, never to generate a sound, desktop card or Telegram post.
+function renderUnreadBadge(tab) {
+  tab.el.removeAttribute('data-alert');
+  if (!workspace || !isDiscordTab(tab) || !slotFor(tab) || lockScreenMode) return;
+  const match = /^\s*\(([1-9]\d{0,5}\+?)\)\s*Discord\b/i.exec(tab.title);
+  const count = match?.[1] || workspace.badges[tab.id];
+  if (!count) return;
+  const label = match ? count+' unread on Discord' :
+    count+(count===1 ? ' new notification' : ' new notifications');
+  const badge = document.createElement('span');
+  badge.className = 'tab-unread';
+  badge.textContent = parseInt(count,10)>99 ? '99+' : count;
+  badge.setAttribute('aria-hidden','true');
+  tab.el.title += ' · '+label;
+  tab.el.setAttribute('aria-label',tab.el.title);
+  tab.el.dataset.alert = badge.textContent;
+  tab.el.append(badge);
 }
 function openDiscordTabs() {
   if (!hasBridge || lockScreenMode || $('#pinOverlay').classList.contains('show')) return;
@@ -661,6 +698,7 @@ function renderTab(tab) {
     if (slot) tab.el.setAttribute('aria-label',tab.el.title);
     tab.el.replaceChildren(badge,ttl,cls2);
   } else tab.el.replaceChildren(fav, ttl, cls2);
+  renderUnreadBadge(tab);
 }
 
 // ── Tab context menu ──────────────────────────────────────────────────────────
@@ -702,7 +740,9 @@ $('#ctxWipeContainer').addEventListener('click', () => {
   if (!_ctxTabId) return;
   const tab = tabs.get(_ctxTabId);
   if (!tab) return;
-  if (hasBridge) window.phantom.wipe.container(tab.container).then(() => { showToast(`${tab.container} container wiped.`); }).catch(() => {});
+  if (hasBridge) window.phantom.wipe.container(tab.container).then(result=>{
+    showToast(result?.ok ? `${tab.container} container wiped.` : 'Container wipe failed.');
+  }).catch(()=>showToast('Container wipe failed.'));
   hideTabContextMenu();
 });
 
@@ -756,7 +796,7 @@ function getContentBounds() {
 function navigateTab(tab, rawUrl, activate = true) {
   const url = normalizeAddress(rawUrl);
   if (!url) return;
-  if (!hasBridge) { showToast('Run npm start to browse inside Ram Browser.'); return; }
+  if (!hasBridge) { showToast('Run npm start to browse inside RAM Browser.'); return; }
   clearTimeout(tab.pendingStart);
   tab.pendingStart = null;
   tab.deferred = false;
@@ -773,10 +813,12 @@ function navigateActive(rawUrl) {
 }
 
 function activateTab(id) {
+  const changed = activeTabId!==id;
   activeTabId = id;
   const tab = activeTab();
   if (!tab) return;
-  tab.el.removeAttribute('data-alert');
+  if (changed) snapshotTabs();
+  if (workspace?.badges[id]) phantom.discord.inbox('seen',id);
   if (tab.deferred && tab.url) navigateTab(tab,tab.url,false);
   for (const item of tabs.values()) item.el.classList.toggle('active', item.id === id);
   const browsing = Boolean(tab.url);
@@ -834,6 +876,7 @@ function closeTab(id) {
 }
 
 function resetToDashboard() {
+  restoreBlocked = false;
   for (const tab of tabs.values()) { if (tab.url && hasBridge) phantom.tabViews.close(tab.id); tab.el?.remove(); }
   tabs.clear(); activeTabId = null;
   createTab({ active:true, useHome:false });
@@ -924,7 +967,7 @@ function resetPanicUI() {
   $('#urlInput').value = '';
   clearScreenshot();
   for (const id of ['#newProfileOverlay','#unlockHiddenOverlay']) $(id).style.display = 'none';
-  $$('input[type="password"],#npPhrase,#uhPhrase,#dashboardSearch,#findInput,#npName').forEach(el=>el.value='');
+  $$('input[type="password"],#npPhrase,#uhPhrase,#dashboardSearch,#findInput,#npName').forEach(el=>{el.value='';});
   $('#importResult').textContent = '';
   $('#findBar').classList.remove('open');
   $('#browserToast').classList.remove('show');
@@ -1330,8 +1373,10 @@ function saveWidgetPrefs() {
 }
 async function loadWidgetPrefs() {
   if (!hasBridge || !currentProfile?.uuid) return;
+  const uuid=currentProfile.uuid;
   try {
-    const prefs = await window.phantom.profiles.getPrefs(currentProfile.uuid);
+    const prefs = await window.phantom.profiles.getPrefs(uuid);
+    if (uuid!==currentProfile?.uuid || lockScreenMode) return;
     _widgetPrefs = prefs?.dashboardWidgets || {};
     applyWidgetVisibility(_widgetPrefs);
   } catch {}
@@ -1474,7 +1519,11 @@ async function initSettings() {
     document.body.classList.toggle('blank-start', e.target.value === 'blank');
   });
   $('#sCustomUrl')?.addEventListener('change', (e) => saveSettings({ customUrl: e.target.value }));
-  $('#sRestoreTabs')?.addEventListener('change', (e) => { saveSettings({restoreTabs:e.target.checked}); _doSnapshotTabs(); });
+  $('#sRestoreTabs')?.addEventListener('change', (e) => {
+    saveSettings({restoreTabs:e.target.checked});
+    if (!e.target.checked) restoreBlocked = false;
+    _doSnapshotTabs();
+  });
 
   // ── Security ──
   if (hasBridge) await phantom.pin.setLimit(Number(loadSettings().pinAttempts) || 5, true);
@@ -1510,7 +1559,10 @@ async function initSettings() {
       // Keep local state in sync so the lock overlay sizes correctly
       if (currentProfile) { currentProfile.hasPin = true; currentProfile.pinLength = nw.length; }
       ['#sPinCurrent','#sPinNew','#sPinConfirm'].forEach((id) => { const el = $(id); if (el) el.value = ''; });
-      showToast('PIN updated successfully.');
+      if (r?.tabsFailed) {
+        restoreBlocked = true;
+        showToast('PIN updated, but saved tabs could not be updated. Tab saving is paused. Check disk access.',12000);
+      } else showToast('PIN updated successfully.');
     } catch (err) { showToast(err.message); }
   });
 
@@ -1683,7 +1735,7 @@ async function initSettings() {
   // state (e.g. re-lock a vault the user unlocked for the session).
   if (hasBridge) {
     const s0 = loadSettings();
-    // Default Vault State — "Applied when Ram Browser launches"
+    // Default Vault State — "Applied when RAM Browser launches"
     const vMode = s0.vaultDefault || 'locked';
     const vDuration = vMode === 'timed' ? (Number(s0.vaultDuration) || 300) * 1000 : undefined;
     window.phantom?.vault?.setMode?.(vMode, vDuration)?.catch?.(() => {});
@@ -1697,9 +1749,9 @@ async function initSettings() {
 
 let awaitingStartup = true;
 async function startBrowsing() {
-  awaitingStartup = false;
   await loadWidgetPrefs();
   await restoreTabs();
+  awaitingStartup = false;
   if (!tabs.size) createTab();
   if (hasBridge) await openTelegramSetup();
 }

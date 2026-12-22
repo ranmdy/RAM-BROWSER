@@ -45,14 +45,28 @@ function createInbox() {
   let next = 0;
   const entries = [];
   return {
-    add(data,open) {
+    add(data,open,badgeTarget) {
       const entry = {...data,id:++next,time:Date.now(),unread:true};
-      entries.unshift({entry,open});
+      entries.unshift({entry,open,badgeTarget});
       if (entries.length>100) entries.pop();
       return entry;
     },
     list:()=>entries.map(({entry})=>({...entry})),
     unread:()=>entries.filter(({entry})=>entry.unread).length,
+    // Viewing a tab dismisses its indicator without marking notification
+    // history read. Targets stay in the main process, scoped to a live view.
+    badges(views) {
+      const counts = new Map();
+      for (const {entry,badgeTarget} of entries) {
+        if (entry.unread && badgeTarget) counts.set(badgeTarget,(counts.get(badgeTarget)||0)+1);
+      }
+      const result = {};
+      for (const [id,view] of views) if (counts.has(view)) result[id]=counts.get(view);
+      return result;
+    },
+    seen(view) {
+      for (const item of entries) if (item.badgeTarget===view) item.badgeTarget=null;
+    },
     open(id) {
       const item = entries.find(item=>item.entry.id===id);
       if (!item) return false;

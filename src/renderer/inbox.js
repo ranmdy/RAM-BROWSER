@@ -22,7 +22,7 @@ function applyWorkspace(state) {
   $('#openInbox').hidden=$('#workspaceOptions').hidden=!state;
   if (!state) closeInboxPanel();
   inboxCount(state?.unread || 0);
-  document.title='RAM Discord'+(state?.divided && state.index!=null ? ' · Window '+(state.index+1) : '');
+  document.title='RAM Browser'+(state?.divided && state.index!=null ? ' · Window '+(state.index+1) : '');
   for (const slot of discordSlots.values()) {
     slot.base ||= slot.label;
     slot.name=state?.labels[slot.id]?.name;
@@ -114,7 +114,7 @@ async function showInboxPanel(edit,id) {
   if (!workspace || $('#inboxShade').hidden) return;
   $('#workspaceLayout').value=workspace.split?'split':'single';
   $('#layoutNote').textContent=workspace.divided!==workspace.split ?
-    'Saved. Quit and reopen RAM Discord to apply this layout.' : 'Layout changes apply the next time you start RAM Discord.';
+    'Saved. Quit and reopen RAM Browser to apply this layout.' : 'Layout changes apply the next time you start RAM Browser.';
   $('#macHistory').checked=workspace.macHistory;
   const select=$('#editSlot');
   select.replaceChildren();
@@ -138,27 +138,20 @@ async function saveWorkspace(change) {
     $('#slotFeedback').textContent='Saved for '+slot.short;
   }
   if ('split' in change) $('#layoutNote').textContent=state.divided!==state.split ?
-    'Saved. Quit and reopen RAM Discord to apply this layout.' : 'This layout is active.';
+    'Saved. Quit and reopen RAM Browser to apply this layout.' : 'This layout is active.';
 }
 async function initInbox() {
   phantom.discord.onChange(refreshWorkspace);
-  phantom.discord.onInbox(count=>{
-    if (count===null) { workspaceEpoch++; applyWorkspace(null); return; }
-    inboxCount(count);
-    if (!$('#inboxShade').hidden && !$('#historyView').hidden) displayHistory();
-  });
-  phantom.discord.onUnlock(async()=>{
-    if (!lockScreenMode) return;
-    lockScreenMode=false;
-    $('#lockedAlert').hidden=true;
-    $('#pinOverlay').classList.remove('show');
-    hideFocusBlur();
-    await refreshWorkspace();
-    if (awaitingStartup) await startBrowsing();
-    else for(const t of tabs.values()) if (t.deferred && slotFor(t) && isDiscordTab(t)) {
-      clearTimeout(t.pendingStart);
-      scheduleDiscordLoad(t);
+  phantom.discord.onInbox(state=>{
+    if (!state) { workspaceEpoch++; applyWorkspace(null); return; }
+    if (!workspace) return;
+    const previous=workspace.badges;
+    Object.assign(workspace,state);
+    inboxCount(state.unread);
+    for (const tab of tabs.values()) {
+      if (previous[tab.id]!==state.badges[tab.id]) renderTab(tab);
     }
+    if (!$('#inboxShade').hidden && !$('#historyView').hidden) displayHistory();
   });
   $('#openInbox').onclick=$('#showHistory').onclick=()=>showInboxPanel(false);
   $('#manageSlots').onclick=$('#showEditor').onclick=()=>showInboxPanel(true,activeTab()?.container);

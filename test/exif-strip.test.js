@@ -128,7 +128,6 @@ describe('EXIF strip — PNG metadata removal', () => {
     const png = makePng([ihdr, text1, text2, exif, time, idat, iend]);
 
     const result = stripPngMetadata(png);
-    const resultStr = result.toString('binary');
     assert.ok(!result.includes(Buffer.from('tEXt', 'ascii')), 'all tEXt removed');
     assert.ok(!result.includes(Buffer.from('eXIf', 'ascii')), 'eXIf removed');
     assert.ok(!result.includes(Buffer.from('tIME', 'ascii')), 'tIME removed');

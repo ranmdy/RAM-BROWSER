@@ -1,5 +1,5 @@
 'use strict';
-const keychain = require('./mock-keychain');
+require('./mock-keychain');
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -8,7 +8,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 
 // We require the module fresh by clearing the cache so each test file
-// gets an isolated singleton (profilesRoot, indexCache).
+// gets an isolated singleton (profilesRoot, indexWrites).
 delete require.cache[require.resolve('../src/main/profiles/manager')];
 const manager = require('../src/main/profiles/manager');
 
@@ -172,6 +172,28 @@ test('deleteProfile removes the profile from the list', async () => {
 });
 
 // ── teardown ──────────────────────────────────────────────────────────────────
+
+test('concurrent profile writes from different windows preserve unrelated changes',async()=>{
+  const profiles=await Promise.all(Array.from({length:5},(_,i)=>manager.createProfile({name:'Concurrent '+i})));
+  const id=profiles[0].uuid;
+  await Promise.all([manager.updateProfile(id,{savedWipeMs:3600000}),
+    manager.updateProfile(id,{savedWipeOnQuit:true}),manager.switchProfile(profiles[1].uuid)]);
+  const updated=await manager.getProfile(id);
+  assert.equal(updated.savedWipeMs,3600000);
+  assert.equal(updated.savedWipeOnQuit,true);
+  assert.equal((await manager.getActiveProfile()).uuid,profiles[1].uuid);
+  const ids=(await manager.listProfiles()).map(p=>p.uuid);
+  assert.ok(profiles.every(p=>ids.includes(p.uuid)));
+});
+
+test('a metadata edit leaves unreadable encrypted settings intact',async()=>{
+  const {uuid}=await manager.createProfile({name:'Temporary'});
+  const file=path.join(manager.profileDir(uuid),'prefs.enc');
+  await fs.writeFile(file,'unreadable-test-fixture');
+  await manager.updateProfile(uuid,{name:'Renamed'});
+  assert.equal(await fs.readFile(file,'utf8'),'unreadable-test-fixture');
+  assert.equal((await manager.getProfile(uuid)).name,'Renamed');
+});
 
 test('teardown: remove temp directory', async () => {
   await fs.rm(tmpDir, { recursive: true, force: true });

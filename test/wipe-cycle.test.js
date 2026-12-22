@@ -14,14 +14,11 @@
 
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
-const os = require('node:os');
-const fs = require('node:fs');
-const path = require('node:path');
 
 // ── Minimal WipeEngine test (no Electron session) ─────────────────────────────
 
 // We need to load the wipe engine with _clearSessions stubbed
-let WipeEngine, wipeEngine, formatCountdown;
+let WipeEngine, formatCountdown;
 
 function loadFreshEngine() {
   // Delete module cache to get a fresh instance

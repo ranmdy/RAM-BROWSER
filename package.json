@@ -1,19 +1,19 @@
 {
   "name": "ram-browser",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "A desktop browser with isolated sessions and scheduled cleanup.",
   "main": "src/main/index.js",
-  "author": "Ram Browser",
+  "author": "RAM Browser",
   "private": true,
   "type": "commonjs",
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
     "test": "node --test 'test/*.test.js'",
+    "test:serial": "node --test --test-concurrency=1 'test/*.test.js'",
     "test:e2e": "npx playwright test --config test/e2e/playwright.config.js",
     "pack": "electron-builder --dir",
     "dist": "electron-builder",
-    "pack:discord": "electron-builder --mac --arm64 --dir --publish never -c.directories.output=dist/discord-workspace -c.productName='RAM Discord' -c.appId=com.rambrowser.discord -c.extraMetadata.ramWorkspace=discord -c.extraMetadata.name=ram-discord",
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
     "dist:linux": "electron-builder --linux",
@@ -21,7 +21,11 @@
     "setup:vpn": "node scripts/setup-cyberghost.js",
     "test:vpn": "node scripts/check-cyberghost.js",
     "icons": "node scripts/generate-icons.js",
-    "release:mac": "node scripts/release-mac.js"
+    "release:mac": "node scripts/release-mac.js",
+    "pack:mac": "electron-builder --mac --arm64 --dir --publish never -c.directories.output=dist/personal",
+    "update:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac && node scripts/update-mac.js",
+    "rollback:mac": "node scripts/update-mac.js --rollback",
+    "installer:mac": "CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac && node scripts/installer-mac.js"
   },
   "keywords": [
     "electron",

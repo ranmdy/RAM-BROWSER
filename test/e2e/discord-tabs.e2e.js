@@ -60,7 +60,7 @@ test('four Discord tabs reuse isolated sessions and deliver independent page ale
   }
 });
 
-test('dedicated RAM Discord build restores 20 isolated sessions, routes notifications and wipes them',async()=>{
+test('RAM Browser restores 20 isolated sessions, routes notifications and wipes them',async()=>{
   test.skip(!process.env.RAM_DISCORD_EXE,'Run with the dedicated workspace executable');
   test.setTimeout(90000);
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ram-twenty-test-'));
@@ -73,6 +73,10 @@ test('dedicated RAM Discord build restores 20 isolated sessions, routes notifica
     });
     page=await app.firstWindow();
     await expect(page.locator('.account-tab')).toHaveCount(20);
+    expect(await app.evaluate(({app})=>app.getName())).toBe('RAM Browser');
+    await expect(page).toHaveTitle('RAM Browser');
+    await expect(page.locator('.s-version')).toHaveText('RAM Browser · '+require('../../package.json').version);
+    expect(await page.evaluate(()=>document.body.innerText.includes('RAM Discord'))).toBe(false);
     await expect(page.locator('#storageChip')).toHaveText('Persistent');
     const uuid=await page.evaluate(async()=>(await phantom.profiles.active()).uuid);
     const slots=await page.evaluate(()=>phantom.tabs.discordSlots());
@@ -95,14 +99,38 @@ test('dedicated RAM Discord build restores 20 isolated sessions, routes notifica
     expect((await page.evaluate(()=>phantom.privateAlerts.get())).enabled).toBe(true);
     await app.evaluate(()=>Promise.all(pages().map((wc,i)=>wc.executeJavaScript('localStorage.setItem("demo",'+i+')'))));
     await page.evaluate(async()=>phantom.privateAlerts.set({enabled:true,locked:false,illustrated:false}));
+    // Only a focused, visible tab counts as seen. Background windows correctly
+    // badge all twenty tabs, including the selected one.
+    const shell=await app.browserWindow(page);
+    await shell.evaluate(win=>win.focus());
+    await expect.poll(()=>shell.evaluate(win=>win.isFocused())).toBe(true);
     await app.evaluate(()=>Promise.all(pages().map(w=>w.executeJavaScript('void new Notification("Demo",{body:"Sample",silent:true})'))));
     await expect.poll(()=>app.evaluate(()=>notices.length)).toBe(20);
     await expect(page.locator('.tab[data-alert]')).toHaveCount(19);
+    const badge=i=>page.locator('.account-tab').nth(i).locator('.tab-unread');
+    await expect(badge(1)).toHaveText('1');
+    await app.evaluate(()=>pages()[1].executeJavaScript('void new Notification("Second",{body:"Sample",silent:true})'));
+    await expect(badge(1)).toHaveText('2');
+    await app.evaluate(()=>pages()[2].executeJavaScript('document.title="(157) Discord | Friends"'));
+    await expect(badge(2)).toHaveText('99+');
+    await expect(page.locator('.account-tab').nth(2)).toHaveAttribute('aria-label',/157 unread on Discord/);
+    // OS alerts are capped at 20 per burst. History covers every request,
+    // including the second notification, and excludes title-only activity.
+    expect(await page.evaluate(async()=>(await phantom.discord.inbox()).length)).toBe(21);
 
     await page.locator('.tab').nth(19).click();
     await expect(page.locator('#addressContainer')).toHaveText('Research 5');
     await expect(page.locator('.tab[data-alert]')).toHaveCount(18);
-    if (process.env.RAM_TWENTY_PREVIEW) await page.screenshot({path:process.env.RAM_TWENTY_PREVIEW});
+    await expect(badge(19)).toHaveCount(0);
+    await expect(badge(1)).toHaveText('2');
+    if (process.env.RAM_TWENTY_PREVIEW) {
+      await expect(page.locator('#privateBanner')).toBeHidden();
+      await page.screenshot({path:process.env.RAM_TWENTY_PREVIEW,clip:{x:0,y:0,width:page.viewportSize()?.width || await page.evaluate(()=>innerWidth),height:90}});
+    }
+    await page.locator('.account-tab').nth(2).click();
+    await expect(badge(2)).toHaveText('99+');
+    await app.evaluate(()=>pages()[2].executeJavaScript('document.title="Discord | Friends"'));
+    await expect(badge(2)).toHaveCount(0);
     await app.close();app=null;
     await launch();
     const states=()=>app.evaluate(()=>Promise.all(pages().map(w=>w.executeJavaScript('localStorage.getItem("demo")'))));

@@ -611,7 +611,7 @@
 
       <div class="settings-section" id="s-notifications">
         <div class="settings-heading">Notifications</div>
-        <div class="settings-subheading">Customize alerts for <strong id="alertOwner">this profile</strong>. Locking RAM hides sender names and message text.</div>
+        <div class="settings-subheading">Customize alerts for <strong id="alertOwner">this profile</strong>. Locking RAM hides sender names and message text on your Mac.</div>
         <div class="s-group">
           <div class="s-group-title">Discord Web</div>
           <p id="discordStatus" role="status"></p>
@@ -635,6 +635,19 @@
               <span>Discord can stay online behind the PIN screen. If CyberGhost is already connected, an open Discord tab keeps it active for all RAM tabs during the lock. Panic still clears the session.</span></div>
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="discordLocked" disabled><span class="s-toggle-track"></span></label>
           </div>
+        </div>
+        <div class="s-group" id="powerGroup" hidden>
+          <div class="s-group-title">Always-on notifications</div>
+          <div class="s-row power-choice">
+            <div class="s-row-label"><strong id="powerModeLabel">Keep Mac awake for Discord</strong>
+              <span>The display can turn off. Keep RAM and a Discord tab open. Closing the lid or choosing Sleep can pause delivery.</span></div>
+            <select class="s-select" id="powerMode" aria-labelledby="powerModeLabel" disabled>
+              <option value="off">Off</option>
+              <option value="ac">Plugged in only</option>
+              <option value="always">Plugged in or on battery</option>
+            </select>
+          </div>
+          <p id="powerStatus" role="status"></p>
         </div>
         <div class="s-group alert-studio">
           <div class="s-row" hidden id="workspaceOptions">
@@ -680,10 +693,20 @@
             <p>Start a private chat with your bot or add it to a group where it can post. Include the minus sign in a group ID. The token is encrypted in this profile.</p>
           </div>
           <div class="s-row">
-            <div class="s-row-label"><strong id="tgDetailsLabel">Include sender and message preview</strong>
-              <span>Off sends only the notification source, including window and tab labels when available. Previews require unlocked RAM and local previews. Locked alerts always hide details.</span></div>
+            <div class="s-row-label"><strong id="tgDetailsLabel">Include previews while unlocked</strong>
+              <span>Uses your local preview setting. Turn off to send only the source when local previews are on.</span></div>
             <label class="s-toggle s-row-ctrl"><input type="checkbox" id="tgDetails" aria-labelledby="tgDetailsLabel"><span class="s-toggle-track"></span></label>
           </div>
+          <div class="s-row power-choice">
+            <div class="s-row-label"><strong id="tgLockedLabel">Locked notification details</strong>
+              <span id="tgLockedHelp">Choose what Telegram receives while RAM or your Mac is locked. Alerts on your Mac stay private.</span></div>
+            <select class="s-select" id="tgLocked" aria-labelledby="tgLockedLabel" aria-describedby="tgLockedHelp tgLockedWarning">
+              <option value="private">Private</option>
+              <option value="source">Account only</option>
+              <option value="full">Full details</option>
+            </select>
+          </div>
+          <p id="tgLockedWarning" role="status" hidden></p>
           <div class="tg-controls">
             <button class="s-btn primary" id="tgSave">Save changes</button>
             <button class="s-btn" id="tgTest">Send test</button>
@@ -951,6 +974,8 @@
 
 <!-- Tab context menu -->
 <div id="tabContextMenu">
+  <div class="ctx-item" id="ctxMoveWindow">Move Tab to New Window</div>
+  <div class="ctx-item" id="ctxMoveBack" hidden>Move Tab Back</div>
   <div class="ctx-item" id="ctxCustomize" hidden>Customize tab alerts…</div>
   <div class="ctx-label">Move to container</div>
   <div class="ctx-item" data-container="default">Default</div>
@@ -979,7 +1004,11 @@
       <label class="history-check"><input type="checkbox" id="macHistory"> Keep a copy in Mac Notification Center</label>
       <p>Only the window and tab label go to your Mac. New alerts hide both while locked. macOS may show a second, silent banner.</p>
       <hr>
-      <label>Account tab<select id="editSlot"></select></label>
+      <div class="account-picker">
+        <label>Account tab<select id="editSlot"></select></label>
+        <button id="openSlot" class="s-btn">Open tab</button>
+      </div>
+      <p>Switch to this Discord tab or reopen it in the same account container.</p>
       <label>Tab name<input id="slotName" maxlength="24" autocomplete="off" spellcheck="false"></label>
       <div id="slotPair"><label>Artwork<select id="slotArt"></select></label><label>Tone<select id="slotTone"></select></label></div>
       <div class="alert-print" id="slotPreview"></div>

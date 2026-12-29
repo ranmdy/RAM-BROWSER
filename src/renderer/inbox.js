@@ -22,7 +22,8 @@ function applyWorkspace(state) {
   $('#openInbox').hidden=$('#workspaceOptions').hidden=!state;
   if (!state) closeInboxPanel();
   inboxCount(state?.unread || 0);
-  document.title='RAM Browser'+(state?.divided && state.index!=null ? ' · Window '+(state.index+1) : '');
+  const number=state?.extraNumber || (state?.divided && state.index!=null ? state.index+1 : null);
+  document.title='RAM Browser'+(number ? ' · Window '+number : '');
   for (const slot of discordSlots.values()) {
     slot.base ||= slot.label;
     slot.name=state?.labels[slot.id]?.name;
@@ -30,7 +31,7 @@ function applyWorkspace(state) {
   }
   for (const tab of tabs.values()) renderTab(tab);
   if (activeTab()) updateToolbarForTab(activeTab());
-  if (state?.divided && state.index!=null) document.body.dataset.windowNumber=state.index+1;
+  if (number) document.body.dataset.windowNumber=number;
   else delete document.body.dataset.windowNumber;
 }
 async function refreshWorkspace() {
@@ -168,6 +169,25 @@ async function initInbox() {
   $('#readInbox').onclick=()=>displayHistory('read');
   $('#clearInbox').onclick=()=>displayHistory('clear');
   $('#editSlot').onchange=populateSlot;
+  $('#openSlot').onclick=async()=>{
+    const id=$('#editSlot').value;
+    if (!workspace || !discordSlots.has(id)) return;
+    const owner=workspace.owner;
+    const ok=await phantom.discord.openSlot(owner,id).catch(()=>false);
+    if (owner!==workspace?.owner) return;
+    if (ok) closeInboxPanel();
+    else $('#slotFeedback').textContent='Could not open the tab. Try again once the windows finish loading.';
+  };
+  phantom.discord.onShowSlot((owner,container)=>{
+    if (!workspace || workspace.owner!==owner || !discordSlots.has(container) ||
+        lockScreenMode || $('#pinOverlay').classList.contains('show')) return;
+    closeInboxPanel();
+    closeSettings();
+    closeAllPopovers();
+    const tab=[...tabs.values()].find(t=>t.container===container && isDiscordTab(t));
+    if (tab) activateTab(tab.id);
+    else createTab({url:'https://discord.com/app',container,active:true});
+  });
   $('#slotName').oninput=$('#slotArt').onchange=editorPreview;
   $('#workspaceLayout').onchange=e=>saveWorkspace({split:e.target.value==='split'});
   $('#macHistory').onchange=e=>saveWorkspace({macHistory:e.target.checked});

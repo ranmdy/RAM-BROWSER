@@ -33,6 +33,7 @@ function createDesktopAlert() {
 function createPanel(position) {
   let active = null;
   let screenLocked = false;
+  let displayOff = false;
   let repeat = null;
 
   function clear() {
@@ -43,11 +44,17 @@ function createPanel(position) {
   }
   function watch(onLock) {
     powerMonitor.on('lock-screen', () => { screenLocked = true; clear(); onLock(true); });
-    powerMonitor.on('unlock-screen', () => { screenLocked = false; onLock(false); });
+    powerMonitor.on('unlock-screen', () => { screenLocked = false; onLock(displayOff); });
+    powerMonitor.on('ram-display-sleep', off=>{
+      if (displayOff===off) return;
+      displayOff=off;
+      if (off) clear();
+      onLock(displayOff || screenLocked);
+    });
     powerMonitor.on('suspend',clear);
   }
   function locked() {
-    return screenLocked || powerMonitor.getSystemIdleState(60) === 'locked';
+    return displayOff || screenLocked || powerMonitor.getSystemIdleState(60) === 'locked';
   }
   function available(style) {
     return process.platform === 'darwin' && style?.illustrated && !locked();

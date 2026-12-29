@@ -41,9 +41,10 @@ class TabSnapshotManager {
    * @param {Array<{url:string, title:string, pinned:boolean, container:string}>} tabs
    * @param {number} [activeIndex]
    */
-  async writeDirect(tabs, activeIndex = 0) {
+  async writeDirect(tabs, activeIndex = 0, detached = []) {
     const snapshot = {
-      version: 1,
+      version: detached.length ? 2 : 1,
+      ...(detached.length ? {detached} : {}),
       capturedAt: Date.now(),
       activeIndex,
       tabs: tabs.map((t) => ({
@@ -74,9 +75,9 @@ class TabSnapshotManager {
    * @param {Array} tabs
    * @param {number} [activeIndex]
    */
-  write(tabs, activeIndex = 0) {
+  write(tabs, activeIndex = 0, detached = []) {
     if (this._debounceTimer) clearTimeout(this._debounceTimer);
-    this._queued = {tabs, activeIndex};
+    this._queued = {tabs, activeIndex, detached};
     this._debounceTimer = setTimeout(() => this.flush().catch(() => {}), DEBOUNCE_MS);
   }
 
@@ -112,7 +113,7 @@ class TabSnapshotManager {
     this._queued = null;
     if (queued) {
       this._pending = Promise.resolve(this._pending).catch(() => {}).then(() =>
-        this.writeDirect(queued.tabs, queued.activeIndex));
+        this.writeDirect(queued.tabs, queued.activeIndex, queued.detached));
     }
     await this._pending;
   }

@@ -27,6 +27,28 @@ function clearPrivateBanner() {
 }
 
 let alertOwner = null;
+function renderPower(state) {
+  const status=$('#powerStatus');
+  if (!state) {status.textContent='';return;}
+  const notes={
+    off:'Off. Your Mac follows its usual sleep settings.',
+    tabs:'Waiting for an open Discord tab with alerts enabled.',
+    locked:'Paused while locked.',sleep:'Paused during system sleep.',
+    battery:'Paused on battery. Connect power to resume.',
+    unknown:'Waiting for a battery reading. Connect power to activate.',
+    low:'Paused at 20% battery or below. Connect power to resume.',
+    error:'Could not prevent automatic sleep.',
+    blocked:'Mac awake. RAM’s network route is blocked.',
+    offline:'Mac awake. Waiting for a network connection.',
+    active:'Active. The display can turn off while Discord stays open.'
+  };
+  const enabled=$('#powerMode').value!=='off';
+  status.dataset.active=String(state.reason==='active');
+  status.textContent=[notes[state.reason],
+    $('#powerMode').value==='always' && 'Uses more battery. Pauses at 20%.',
+    enabled && !$('#discordLocked').checked && 'Enable locked alerts above to continue behind the PIN.',
+    state.failed && 'Mac display monitoring unavailable.'].filter(Boolean).join(' ');
+}
 function renderAlertSettings(state) {
   const tone = $('#alertTone');
   const options = $('#artOptions');
@@ -70,6 +92,10 @@ function renderAlertSettings(state) {
     state.connected ? 'Alerts are on for the open Discord tab.' : 'Alerts are on. Open Discord and sign in to receive them.';
   $('#discordStatus').classList.toggle('connected',state.connected);
   $('#discordLocked').checked = state.locked;
+  $('#powerGroup').hidden=!state.power;
+  $('#powerMode').value=state.powerMode;
+  $('#powerMode').disabled=!state.writable || !state.enabled;
+  renderPower(state.power);
   $('#artPicker').disabled = tone.disabled = $('#discordAlerts').disabled = $('#testPrivateAlert').disabled = !state.writable;
   $('#discordLocked').disabled = !state.writable || !state.enabled;
 }
@@ -90,13 +116,15 @@ function initAlerts() {
     const illustrated = $('#illustratedAlerts').checked;
     const previews = $('#previewAlerts').checked;
     const toneForSilent = $('#toneForSilent').checked;
+    const powerMode = $('#powerMode').value;
+    $('#powerMode').disabled=true;
     $('#toneForSilent').disabled = true;
     $('#previewAlerts').disabled = true;
     $('#illustratedAlerts').disabled = true;
     $('#artPicker').disabled = $('#alertTone').disabled = $('#testPrivateAlert').disabled =
       $('#discordAlerts').disabled = $('#discordLocked').disabled = true;
     try {
-      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner,illustrated,previews,toneForSilent});
+      const state = await phantom.privateAlerts.set({enabled,locked,art,tone,owner,illustrated,previews,toneForSilent,powerMode});
       if (owner !== alertOwner) return;
       renderAlertSettings(state);
       feedback.textContent = 'Saved for this profile.';
@@ -115,6 +143,8 @@ function initAlerts() {
   };
   refreshAlerts();
   $('#discordLocked').onchange = change;
+  $('#powerMode').onchange = change;
+  phantom.privateAlerts.onPower(renderPower);
   const banner = $('#privateBanner');
   let hideTimer;
   const showBanner = (art,details) => {

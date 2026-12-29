@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('phantom', {
   },
   discord: {
     workspace: () => ipcRenderer.invoke('discord:workspace'),
+    openSlot: (owner,id) => ipcRenderer.invoke('discord:open-slot',owner,id),
+    onShowSlot: cb => ipcRenderer.on('discord:show-slot',(_e,owner,id)=>cb(owner,id)),
     configure: value => ipcRenderer.invoke('discord:configure',value),
     testPair: id => ipcRenderer.invoke('discord:test-pair',id),
     inbox: (action,id) => ipcRenderer.invoke('discord:inbox',action,id),
@@ -28,6 +30,7 @@ contextBridge.exposeInMainWorld('phantom', {
     set: value => ipcRenderer.invoke('private-alert:set', value),
     test: () => ipcRenderer.invoke('private-alert:test'),
     onChange: cb => ipcRenderer.on('private-alert:changed', (_e, state) => cb(state)),
+    onPower: cb => ipcRenderer.on('private-alert:power', (_e, state) => cb(state)),
     onEvent: cb => ipcRenderer.on('private-alert:event', (_e, state) => cb(state)),
     onClick: cb => ipcRenderer.on('private-alert:open', (_e, tabId) => cb(tabId))
   },
@@ -168,8 +171,12 @@ contextBridge.exposeInMainWorld('phantom', {
 
   // ── tab snapshots ────────────────────────────────────────────────────────────
   tabs: {
+    moveWindow: () => ipcRenderer.invoke('tabs:move-window'),
+    ready: () => ipcRenderer.send('tabs:ready'),
+    move: (tab,action,point) => ipcRenderer.invoke('tabs:move',{tab,action,point}),
+    onReceived: cb => ipcRenderer.on('tabs:received',(_e,tab)=>cb(tab)),
     discordSlots: () => ipcRenderer.invoke('discord:slots'),
-    snapshot: (tabs, activeIndex) => ipcRenderer.send('tabs:snapshot', { tabs, activeIndex }),
+    snapshot: (tabs, activeIndex, remember) => ipcRenderer.send('tabs:snapshot', { tabs, activeIndex, remember }),
     restore:  ()                   => ipcRenderer.invoke('tabs:restore')
   },
 
@@ -261,7 +268,7 @@ contextBridge.exposeInMainWorld('phantom', {
   notify: (title, body) => ipcRenderer.send('app:notify', { title, body }),
 
   menu: {
-    onDiscordTabs: cb => ipcRenderer.on('menu:discord-tabs', () => cb()),
+    onDiscordTabs: cb => ipcRenderer.on('menu:discord-tabs', (_e,elsewhere) => cb(elsewhere)),
     onNewTab:     (cb) => ipcRenderer.on('menu:new-tab',    (_e) => cb()),
     onCloseTab:   (cb) => ipcRenderer.on('menu:close-tab',  (_e) => cb()),
     onReload:     (cb) => ipcRenderer.on('menu:reload',      (_e) => cb()),

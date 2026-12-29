@@ -154,3 +154,35 @@ test('PIN rotation serializes in-flight saves and keeps the newest container lis
   assert.equal(restored.tabs[0].url,'https://last.example/');
   assert.equal(restored.tabs[0].container,'social');
 });
+
+test('encrypted restore preserves detached groups, active tabs and return windows without duplicate URLs',async()=>{
+  const {packLayout,unpackLayout}=require('../src/main/tab-transfer');
+  const {distribute}=require('../src/main/privacy/discord-workspace');
+  const key=generateKey(), manager=createSnapshotManager(dir,key);
+  const bounds={x:110,y:170,width:720,height:540};
+  const win={isDestroyed:()=>false,getNormalBounds:()=>bounds};
+  const sample=n=>({url:'https://test.invalid/'+n,container:'work'+n,tabId:'ephemeral-'+n});
+  const windows=new Map([
+    [4,{win,part:0}],
+    [9,{win,extraNumber:2,returnTo:4,saved:{tabs:[sample(3),sample(4)],activeIndex:1}}],
+    [12,{win,extraNumber:3,returnTo:9,saved:{tabs:[sample(5)],activeIndex:0}}]
+  ]);
+  const {tabs,activeIndex,detached}=packLayout([{tabs:[sample(2)],activeIndex:0}],windows);
+  manager.write(tabs,activeIndex,detached);
+  await manager.flush();
+  const stored=await createSnapshotManager(dir,key).read();
+  assert.equal(JSON.stringify(stored).includes('ephemeral'),false);
+  assert.equal(stored.tabs.length,4);
+  const layout=unpackLayout(stored);
+  assert.equal(distribute(layout.base,true)[1].tabs.length,1);
+  assert.deepEqual(layout.detached.map(w=>w.from),[1,2]);
+  assert.deepEqual(layout.detached[0].bounds,bounds);
+  assert.equal(layout.detached[0].saved.activeIndex,1);
+  assert.deepEqual(layout.detached.flatMap(w=>w.saved.tabs.map(t=>t.container)),['work3','work4','work5']);
+  // A damaged layout must never hide an otherwise readable account slot.
+  stored.detached[0].count=999;
+  assert.equal(unpackLayout(stored).base.tabs.length,4);
+  assert.equal(unpackLayout(stored).detached.length,0);
+  await manager.clear();
+  assert.equal(await manager.read(),null);
+});

@@ -18,7 +18,8 @@ function settings(input, saved) {
     return invalid('Enter a numeric chat ID or a public @channel or @group name.');
   if (topic && (!/^[1-9]\d{0,9}$/.test(topic) || Number(topic)>2147483647))
     return invalid('Enter a positive topic ID or leave it blank.');
-  return {ok:true,value:{token,chat,topic,enabled:input.enabled===true,previews:input.previews===true}};
+  const lockedMode=['source','full'].includes(input.lockedMode) ? input.lockedMode : 'private';
+  return {ok:true,value:{token,chat,topic,enabled:input.enabled===true,previews:input.previews===true,lockedMode}};
 }
 
 function formatAlert({source,heading,detail,redacted}, previews) {
@@ -49,19 +50,21 @@ async function post(fetch,config,text,signal) {
     if (code===403) return invalid('Allow this bot to post in the destination chat.');
     if (code===400) return invalid('Check the chat and topic IDs. Start the bot or add it to the group first.');
     return invalid('Telegram did not confirm delivery.');
-  } catch {
+  } catch (error) {
     // Network exceptions and Telegram descriptions can contain the bot URL.
+    if (/net::ERR_(INTERNET_DISCONNECTED|NAME_NOT_RESOLVED|PROXY_CONNECTION_FAILED|CONNECTION_REFUSED)\b/.test(error?.message))
+      return {ok:false,offline:true,error:'Telegram is unreachable.'};
     return invalid('Delivery not confirmed. Check your connection and RAM routing settings.');
   }
 }
 
-function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
+function createRelay({fetch,canSend,online=()=>true,notify=()=>{},now=Date.now}) {
   let config=null, revision=0, generation=0, timer=null, sending=false, next=0;
-  let pending=[], status='';
+  let pending=[], status='', inFlight=[], retryAt=0;
   const active=new Set();
   function state() {
     return {revision,configured:!!config,chat:config?.chat || '',topic:config?.topic || '',
-      enabled:!!config?.enabled,previews:!!config?.previews,status};
+      enabled:!!config?.enabled,previews:!!config?.previews,lockedMode:config?.lockedMode || 'private',status};
   }
   function stop() {
     generation++;
@@ -71,8 +74,25 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
     active.clear();
     for (const item of pending) item.confirm?.(false);
     pending=[];
+    inFlight=[];
+    retryAt=0;
     sending=false;
     status='';
+  }
+  function lock(allowed) {
+    if (!allowed || !config?.enabled) return stop();
+    // Never promote a queued alert to a more revealing format on lock.
+    // A request already submitted might have arrived. Never replay it.
+    if (inFlight.some(item=>item.text!==item.lockedText) || active.size>Number(sending)) {
+      generation++;
+      for (const controller of active) controller.abort();
+      active.clear();
+      for (const item of inFlight) item.confirm?.(false);
+      inFlight=[];
+      sending=false;
+    }
+    for (const item of pending) item.text=item.lockedText;
+    schedule();
   }
   function configure(value) {
     stop();
@@ -92,10 +112,24 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
   function report(message) { status=message; notify(message); }
   function schedule() {
     if (sending || timer || !pending.length) return;
-    timer=setTimeout(flush,Math.max(180,next-now()));
+    timer=setTimeout(flush,Math.max(180,Math.max(next,retryAt)-now()));
+    if (retryAt) timer.unref?.();
+  }
+  function resume() {
+    if (!retryAt || !online() || !canSend()) return;
+    retryAt=0;
+    clearTimeout(timer);
+    timer=null;
+    schedule();
   }
   async function flush() {
     timer=null;
+    retryAt=0;
+    while (pending.length && pending[0].expires<=now()) {
+      pending.shift().confirm?.(false);
+      report('An undelivered alert expired after five minutes.');
+    }
+    if (!pending.length) return;
     const ticket=generation;
     const batch=[];
     let length=0;
@@ -108,12 +142,25 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
       length+=item.text.length+2;
     }
     sending=true;
+    inFlight=batch;
     // Telegram permits ~1 message/second per chat and 20/minute per group.
     next=now()+(/^[1-9]/.test(config.chat) ? 1100 : 3100);
-    const result=await deliver(config,batch.map(item=>item.text).join('\n\n'));
+    const result=online() ? await deliver(config,batch.map(item=>item.text).join('\n\n')) :
+      {ok:false,offline:true,error:'Offline. Check your connection.'};
     for (const item of batch) item.confirm?.(generation===ticket && result.ok);
     if (generation!==ticket) return;
     sending=false;
+    inFlight=[];
+    // Only retry when no request could have reached Telegram. An ambiguous
+    // timeout or a lost response cannot safely be retried with sendMessage.
+    if (result.offline && !batch[0].confirm) {
+      retryAt=now()+15000;
+      pending=batch.concat(pending);
+      for (const item of pending.splice(100)) item.confirm?.(false);
+      report('Waiting for the network. Retrying for up to five minutes.');
+      schedule();
+      return;
+    }
     if (result.retry) {
       next=Math.max(next,now()+1000*Math.min(result.retry,86400));
       if (result.retry<=60 && batch.every(item=>!item.retried && !item.confirm)) {
@@ -128,13 +175,17 @@ function createRelay({fetch,canSend,notify=()=>{},now=Date.now}) {
   function forward(alert,tracked=false) {
     if (!config?.enabled) return false;
     if (pending.length>=100) { report('Telegram queue full. Some alerts were skipped.'); return false; }
-    const item={text:formatAlert(alert,config.previews)};
+    const normal=formatAlert(alert,config.previews);
+    const locked=config.lockedMode==='private' ? privateText : formatAlert(alert,config.lockedMode==='full');
+    const text=alert.locked ? locked : normal;
+    const lockedText=alert.locked || config.lockedMode==='full' ? text : locked;
+    const item={text,lockedText,expires:now()+300000};
     const receipt=tracked && new Promise(resolve=>{ item.confirm=resolve; });
     pending.push(item);
     schedule();
     return receipt;
   }
-  return {state,configure,stop,forward,
+  return {state,configure,stop,forward,lock,resume,
     idle:()=>!pending.length && !sending && !active.size && next-now()<=3100,
     parse:value=>settings(value,config),
     test:destination=>deliver(destination,testText)

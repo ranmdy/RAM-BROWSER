@@ -230,6 +230,12 @@ body.fullscreen .window-grip,body.fullscreen .window-resize {display:none}
 #discordBell[data-enabled=true],#discordStatus.connected {color:var(--accent)}
 #discordBell[data-enabled=true] .bell-off {display:none}
 #discordStatus {font-size:13px;margin:8px 0 0;color:var(--text-2)}
+.power-choice {flex-wrap:wrap;gap:12px}
+.power-choice .s-row-label {min-width:min(215px,100%)}
+.power-choice select {max-width:100%;min-height:32px}
+#powerStatus,#tgLockedWarning {margin:12px 0;font-size:12px;line-height:1.5;color:var(--text-2)}
+#powerStatus[data-active=true] {color:var(--accent)}
+#tgLockedWarning {padding:10px 12px;background:var(--surface-2);border-radius:var(--r-md);color:var(--text)}
 #privateBanner .alert-copy {max-width:68%;grid-template-columns:minmax(0,1fr)}
 #privateBanner strong {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:900px) {#discordBell span {display:none}}
@@ -269,3 +275,10 @@ body.fullscreen .window-grip,body.fullscreen .window-resize {display:none}
 #tgFeedback:not(:empty) {margin-top:10px}
 #tgRemove {color:var(--red);margin-left:auto}
 @media(max-width:680px) {.tg-target {grid-template-columns:1fr}}
+
+/* Keep the window action separate from the storage-changing container list. */
+#tabContextMenu {min-width:218px;max-height:calc(100vh - 10px);overflow:auto}
+#tabContextMenu [hidden] {display:none}
+#ctxMoveWindow {font-weight:600;color:var(--text)}
+#tabContextMenu .ctx-label {margin-top:4px;border-top:1px solid var(--glass-border);padding-top:9px}
+.tab.pulling,.tab.moving {opacity:.6;cursor:grabbing;box-shadow:inset 0 0 0 1px var(--accent)}

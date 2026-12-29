@@ -362,3 +362,79 @@ test('unreadable settings block a change of wipe interval, home page or PIN',asy
   expect(fs.readFileSync(file,'utf8')).toBe('unreadable-test-fixture');
   expect(await page.evaluate(async()=>(await phantom.profiles.active()).hasPin)).toBe(false);
 });
+
+test('move a live page by menu and drag without losing the session or reloading',async()=>{
+  test.setTimeout(60000);
+  await remember();
+  const result=await page.evaluate(async()=>phantom.pin.set((await phantom.profiles.active()).uuid,'5917'));
+  expect(result.ok).toBe(true);
+  await visit('/signin','Member once mint');
+  await page.evaluate(async()=>{
+    createTab({active:false,useHome:false});
+    await phantom.vault.setMode('session');
+  });
+  const main=await app.browserWindow(page);
+  await main.evaluate(win=>win.setBounds({x:50,y:80,width:710,height:480}));
+  const fixture=await app.evaluateHandle(({webContents},url)=>webContents.getAllWebContents().find(w=>w.getURL()===url),origin+'/work');
+  await fixture.evaluate(w=>w.executeJavaScript('window.draft="unsent";history.pushState({},"","/work#draft")'));
+  const check=async win=>{
+    const shell=await app.browserWindow(win);
+    await expect.poll(()=>shell.evaluate((window,guest)=>window.contentView.children.some(c=>c.webContents===guest),fixture)).toBe(true);
+    expect(await fixture.evaluate(w=>w.executeJavaScript('[window.draft,localStorage.color,location.hash]'))).toEqual(['unsent','mint','#draft']);
+    expect(await win.evaluate(async()=>(await phantom.vault.getMode()).mode)).toBe('session');
+    expect(requests).toBe(2);
+  };
+  await check(page);
+  const separate=async viaMenu=>{
+    const tab=page.locator('.tab.active');
+    const next=app.waitForEvent('window',{timeout:12000});
+    if (viaMenu) {
+      await tab.click({button:'right'});
+      await page.locator('#ctxMoveWindow').click();
+    } else {
+      const b=await tab.boundingBox();
+      await page.mouse.move(b.x+30,b.y+16);
+      await page.mouse.down();
+      await page.mouse.move(b.x+30,160,{steps:8});
+      await page.mouse.up();
+    }
+    const child=await next;
+    await expect(child.locator('.tab')).toHaveCount(1);
+    await expect(page.locator('.tab')).toHaveCount(1);
+    await check(child);
+    return child;
+  };
+  const child=await separate(true);
+  await fixture.evaluate(w=>w.executeJavaScript('document.title="Moved page"'));
+  await expect(child.locator('.tab.active')).toHaveText(/Moved page/);
+  await child.locator('.tab').click({button:'right'});
+  await child.locator('#ctxMoveBack').click();
+  await expect(page.locator('.tab')).toHaveCount(2);
+  await check(page);
+  await expect.poll(()=>child.isClosed()).toBe(true);
+  const detached=await separate(false);
+  const bounds=await (await app.browserWindow(detached)).evaluate(win=>win.getBounds());
+  await page.evaluate(()=>phantom.security.lock());
+  for (const win of [page,detached]) await expect(win.locator('#pinOverlay')).toBeVisible();
+  expect(await detached.evaluate(()=>{
+    const {id,url,title,container}=tabs.get(activeTabId);
+    return phantom.tabs.move({id,url,title,container},'back');
+  })).toBe(false);
+  await restart();
+  await expect(page.locator('#pinOverlay')).toBeVisible();
+  expect(requests).toBe(0);
+  const shells=()=>app.windows().filter(w=>w.url().endsWith('/phantom-browser-ui.html'));
+  expect(shells()).toHaveLength(1);
+  await page.keyboard.type('5917');
+  await expect(page.locator('#pinOverlay')).toBeHidden();
+  await expect.poll(()=>shells().length).toBe(2);
+  const restored=shells().find(w=>w!==page);
+  await expect(page.locator('.tab')).toHaveCount(1);
+  await expect(restored.locator('.tab.active')).toContainText('Member none mint');
+  expect(await (await app.browserWindow(restored)).evaluate(win=>win.getBounds())).toEqual(bounds);
+  await restored.locator('.tab').click({button:'right'});
+  await restored.locator('#ctxMoveBack').click();
+  await expect.poll(()=>restored.isClosed()).toBe(true);
+  await expect(page.locator('.tab')).toHaveCount(2);
+  await expect(page.locator('.tab')).toContainText(['New Tab','Member none mint']);
+});

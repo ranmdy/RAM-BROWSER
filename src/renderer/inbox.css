@@ -24,6 +24,9 @@
 .inbox-row strong {font-weight:600;color:var(--text)}
 .inbox-row time {font-size:11px;color:var(--text-3)}
 #editorView label {display:grid;gap:7px;margin-top:14px;font-weight:550}
+.account-picker {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:end}
+#editSlot {width:100%;min-width:0}
+#openSlot {min-height:36px}
 #editorView .history-check {display:flex;align-items:center;accent-color:var(--accent)}
 #editorView hr {border:none;border-top:1px solid var(--glass-border);margin:18px 0}
 #editorView select,#slotName {font:inherit;font-weight:400;padding:9px;color:var(--text);border-radius:7px;background:var(--surface);border:1px solid var(--glass-border)}

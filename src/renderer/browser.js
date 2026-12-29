@@ -24,6 +24,7 @@ const containerClasses = {
 
 // ── State ─────────────────────────────────────────────────────────────────────
 let tabSeq = 0;
+let detachedWindow = false;
 let activeTabId = null;
 let toastTimer = null;
 let currentProfile = null;
@@ -562,9 +563,9 @@ function snapshotTabs() {
 function _doSnapshotTabs() {
   if (!hasBridge || lockScreenMode || awaitingStartup || restoreBlocked) return;
   const remember = loadSettings().restoreTabs !== false;
-  const tabArr = [...tabs.values()].filter((t) => !t.excludeFromRestore && remember).map((t) => ({ url: t.url || '', title: t.title || 'New Tab', container: t.container || 'default', deferred:!!t.deferred }));
+  const tabArr = [...tabs.values()].filter((t) => !t.excludeFromRestore && remember).map((t) => ({ tabId:t.id, url: t.url || '', title: t.title || 'New Tab', container: t.container || 'default', deferred:!!t.deferred }));
   const activeIdx = Math.max(0, [...tabs.values()].filter(t=>!t.excludeFromRestore).findIndex((t) => t.id === activeTabId));
-  window.phantom.tabs.snapshot(tabArr, activeIdx);
+  window.phantom.tabs.snapshot(tabArr, activeIdx, remember);
 }
 
 async function restoreTabs() {
@@ -642,7 +643,7 @@ function renderUnreadBadge(tab) {
   tab.el.dataset.alert = badge.textContent;
   tab.el.append(badge);
 }
-function openDiscordTabs() {
+function openDiscordTabs(elsewhere=[]) {
   if (!hasBridge || lockScreenMode || $('#pinOverlay').classList.contains('show')) return;
   const blank = tabs.size===1 && !activeTab()?.url ? activeTab() : null;
   closeSettings();
@@ -650,11 +651,12 @@ function openDiscordTabs() {
   const targets = discordSlots.size ? [...discordSlots.keys()] : discordContainers;
   const index=workspace?.index;
   const ids=workspace?.divided && index!=null ? targets.slice(index*5,index*5+5) : targets;
-  const opened = ids.map(container=>{
+  const opened = ids.filter(id=>!elsewhere.includes(id)).map(container=>{
     const existing = [...tabs.values()].find(t=>t.container===container && isDiscordTab(t));
     if (existing?.deferred && !existing.pendingStart) navigateTab(existing,existing.url,false);
     return existing || createTab({url:'https://discord.com/app',container,active:false});
   });
+  if (!opened.length) return;
   activateTab(opened[0].id);
   if (blank) closeTab(blank.id);
   snapshotTabs();
@@ -710,9 +712,11 @@ function showTabContextMenu(tabId, x, y) {
   const tab = tabs.get(tabId);
   const lbl = $('#ctxForgetLabel'); if (lbl && tab) lbl.textContent = tab.excludeFromRestore ? 'On' : 'Off';
   const menu = $('#tabContextMenu');
-  menu.style.left = `${Math.min(x, window.innerWidth - 180)}px`;
-  menu.style.top  = `${Math.min(y, window.innerHeight - 220)}px`;
+  $('#ctxMoveWindow').hidden = !hasBridge || !!currentProfile?.isolated;
+  $('#ctxMoveBack').hidden = !detachedWindow;
   menu.classList.add('open');
+  menu.style.left = Math.max(4,Math.min(x,innerWidth-menu.offsetWidth-5))+'px';
+  menu.style.top = Math.max(4,Math.min(y,innerHeight-menu.offsetHeight-5))+'px';
 }
 
 function hideTabContextMenu() { $('#tabContextMenu').classList.remove('open'); _ctxTabId = null; }
@@ -757,11 +761,74 @@ $('#ctxForgetOnWipe').addEventListener('click', () => {
   hideTabContextMenu();
 });
 
+async function moveTab(tab,action,point) {
+  hideTabContextMenu();
+  if (!hasBridge || !tab || tab.moving || lockScreenMode || awaitingStartup ||
+      currentProfile?.isolated || $('#pinOverlay').classList.contains('show')) return;
+  tab.moving=true;
+  clearTimeout(tab.pendingStart);
+  tab.el.classList.add('moving');
+  _doSnapshotTabs();
+  const {id,url,title,container,failed,deferred,excludeFromRestore}=tab;
+  const ok=await phantom.tabs.move({id,url,title,container,failed,deferred,excludeFromRestore},action,point).catch(()=>false);
+  if (tabs.get(id)!==tab) return;
+  tab.moving=false;
+  tab.el.classList.remove('moving');
+  if (!ok) {
+    if (tab.deferred && isDiscordTab(tab) && !lockScreenMode) scheduleDiscordLoad(tab);
+    if (!lockScreenMode) showToast('Could not move this tab. Its original window kept it.');
+    return;
+  }
+  closeTab(id,true);
+}
+
+$('#ctxMoveWindow').onclick=()=>moveTab(tabs.get(_ctxTabId),'new');
+$('#ctxMoveBack').onclick=()=>moveTab(tabs.get(_ctxTabId),'back');
+if (hasBridge) phantom.tabs.onReceived(incoming=>{
+  closeAllPopovers();
+  hideTabContextMenu();
+  closeSettings();
+  closeInboxPanel();
+  createTab({...incoming,incoming,useHome:false});
+  if (discordSlots.size) refreshWorkspace();
+});
+
+// Capture the pointer without putting addresses on the system drag pasteboard.
+let tabDrag=null;
+function cancelTabDrag() {
+  tabDrag?.tab.el.classList.remove('pulling');
+  tabDrag=null;
+}
+$('#tabBar').addEventListener('pointerdown',e=>{
+  if (!hasBridge || e.button!==0 || !e.isPrimary || e.target.closest('.close') ||
+      currentProfile?.isolated || lockScreenMode) return;
+  const el=e.target.closest('.tab');
+  const tab=el && [...tabs.values()].find(t=>t.el===el);
+  if (!tab || tab.moving) return;
+  tabDrag={tab,pointer:e.pointerId,x:e.clientX,y:e.clientY};
+  el.setPointerCapture(e.pointerId);
+});
+function outsideStrip(e) {
+  return e.clientY>78 || e.clientY<0 || e.clientX<0 || e.clientX>=innerWidth;
+}
+window.addEventListener('pointermove',e=>{
+  if (tabDrag?.pointer===e.pointerId) tabDrag.tab.el.classList.toggle('pulling',outsideStrip(e));
+});
+window.addEventListener('pointerup',e=>{
+  if (tabDrag?.pointer!==e.pointerId) return;
+  const {tab,x,y}=tabDrag;
+  cancelTabDrag();
+  if (Math.hypot(e.clientX-x,e.clientY-y)<12 || !outsideStrip(e) || tabs.get(tab.id)!==tab) return;
+  moveTab(tab,'drop',{x:Math.round(e.screenX),y:Math.round(e.screenY)});
+});
+for (const event of ['pointercancel','blur']) window.addEventListener(event,cancelTabDrag);
+window.addEventListener('keydown',e=>{if (e.key==='Escape') cancelTabDrag();},true);
+
 $('#ctxCloseTab').addEventListener('click', () => { if (_ctxTabId) closeTab(_ctxTabId); hideTabContextMenu(); });
 
 // ── Tab lifecycle ─────────────────────────────────────────────────────────────
-function createTab({ title = 'New Tab', url = '', container = 'default', active = true, useHome = true, deferred = false } = {}) {
-  const id = `tab-${++tabSeq}`;
+function createTab({ title = 'New Tab', url = '', container = 'default', active = true, useHome = true, deferred = false, incoming = null } = {}) {
+  const id = incoming?.id || `tab-${++tabSeq}`;
   const el = document.createElement('div');
   // Apply start page setting for new empty tabs
   if (!url && useHome) {
@@ -769,9 +836,14 @@ function createTab({ title = 'New Tab', url = '', container = 'default', active 
     if (s.startPage === 'custom' && s.customUrl) url = s.customUrl;
   }
   const tab = { id, title, url, container, deferred, el, webview: null, color: 'var(--accent)' };
+  if (incoming) Object.assign(tab,{
+    excludeFromRestore:incoming.excludeFromRestore,failed:incoming.failed,
+    canGoBack:incoming.canGoBack,canGoForward:incoming.canGoForward,loading:incoming.loading
+  });
   tabs.set(id, tab);
 
   el.addEventListener('click', (e) => {
+    if (tab.moving) return;
     if (e.target.classList.contains('close')) { closeTab(id); return; }
     activateTab(id);
   });
@@ -781,6 +853,7 @@ function createTab({ title = 'New Tab', url = '', container = 'default', active 
   $('#tabBar').insertBefore(el, $('.tab-bar-end'));
   renderTab(tab);
   if (active) activateTab(id);
+  if (incoming?.live || incoming?.failed) { snapshotTabs(); return tab; }
   if (url && !active && slotFor(tab) && isDiscordTab(tab)) scheduleDiscordLoad(tab);
   else if (url && !deferred) navigateTab(tab, url, active);
   snapshotTabs();
@@ -847,7 +920,7 @@ function updateToolbarForTab(tab) {
   $('#discordBell').hidden = tab.container === 'finance' || !tab.url?.startsWith('https://discord.com/');
   const ui = $('#urlInput'); if (ui && document.activeElement !== ui) ui.value = tab.url || '';
   const slot=slotFor(tab);
-  const windowName=workspace?.divided && workspace.index!=null ? 'W'+(workspace.index+1)+' · ' : '';
+  const windowName=workspace?.extraNumber ? 'W'+workspace.extraNumber+' · ' : workspace?.divided && workspace.index!=null ? 'W'+(workspace.index+1)+' · ' : '';
   $('#addressContainer').textContent = slot ? windowName+slot.label : (tab.container === 'default' ? '' : tab.container);
   $('#addressContainer').style.color = 'var(--c-'+(slotFor(tab)?.group || tab.container)+')';
   $$('#spaces button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.space===tab.container)));
@@ -861,13 +934,18 @@ function updateToolbarForTab(tab) {
   $('#urlCapsule')?.classList.toggle('loading', Boolean(tab.loading));
 }
 
-function closeTab(id) {
+function closeTab(id,moved=false) {
   const tab = tabs.get(id);
   if (!tab) return;
   clearTimeout(tab.pendingStart);
-  if (tab.url && hasBridge) phantom.tabViews.close(tab.id);
+  if (!moved && tab.url && hasBridge) phantom.tabViews.close(tab.id);
   tab.el.remove();
   tabs.delete(id);
+  if (moved && detachedWindow && !tabs.size) {
+    clearTimeout(_snapshotDebounceTimer);
+    window.close();
+    return;
+  }
   if (activeTabId === id) {
     const next = [...tabs.values()].at(-1) || createTab({ active: false });
     activateTab(next.id);
@@ -1478,8 +1556,8 @@ function applyLiveSettings(s) {
   refreshSearch();
   // PIN panic threshold
 
-  // Push toggleable flags to main process
-  if (hasBridge) {
+  // A newly detached window inherits the current profile policy.
+  if (hasBridge && !(detachedWindow && awaitingStartup)) {
     window.phantom?.settings?.setWipeOnQuit?.(!!s.wipeOnQuit);
     window.phantom?.settings?.setRequireVpn?.(s.requireVpn === true);
     window.phantom?.settings?.setTrackerBlock?.(s.trackerBlock !== false);
@@ -1526,7 +1604,7 @@ async function initSettings() {
   });
 
   // ── Security ──
-  if (hasBridge) await phantom.pin.setLimit(Number(loadSettings().pinAttempts) || 5, true);
+  if (hasBridge && !detachedWindow) await phantom.pin.setLimit(Number(loadSettings().pinAttempts) || 5, true);
   $('#sPinAttempts')?.addEventListener('change', async (e) => {
     const input = e.target;
     try { input.value = await phantom.pin.setLimit(Number(input.value)); }
@@ -1733,7 +1811,10 @@ async function initSettings() {
   // Boot-only reconciliation. NOT in applyLiveSettings — that also runs every
   // time the settings view opens, and re-pushing these would clobber live
   // state (e.g. re-lock a vault the user unlocked for the session).
-  if (hasBridge) {
+  if (detachedWindow) {
+    const {mode,expiresAt}=await phantom.vault.getMode();
+    applyVaultIndicator(mode,expiresAt);
+  } else if (hasBridge) {
     const s0 = loadSettings();
     // Default Vault State — "Applied when RAM Browser launches"
     const vMode = s0.vaultDefault || 'locked';
@@ -1753,11 +1834,14 @@ async function startBrowsing() {
   await restoreTabs();
   awaitingStartup = false;
   if (!tabs.size) createTab();
-  if (hasBridge) await openTelegramSetup();
+  if (hasBridge) { phantom.tabs.ready(); await openTelegramSetup(); }
 }
 
 (async () => {
+  let launch;
   if (hasBridge) {
+    launch=await phantom.tabs.moveWindow();
+    detachedWindow=launch.detached;
     for (const slot of await phantom.tabs.discordSlots()) discordSlots.set(slot.id,slot);
     if (discordSlots.size) {
       await initInbox();
@@ -1772,7 +1856,11 @@ async function startBrowsing() {
   await initSettings();
   await loadProfiles();
   initWipe();
-  if (currentProfile?.hasPin && !workspace) {
+  if (launch?.incoming) {
+    await loadWidgetPrefs();
+    awaitingStartup=false;
+    phantom.tabs.ready();
+  } else if (lockScreenMode || launch?.locked || (currentProfile?.hasPin && !workspace && !detachedWindow)) {
     lockScreenMode = true;
     preparePinOverlay(currentProfile.pinLength);
     $('#pinOverlay').classList.add('show');

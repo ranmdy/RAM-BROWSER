@@ -25,6 +25,8 @@ const shellURL = pathToFileURL(path.join(__dirname, '../../phantom-browser-ui.ht
 // ── containers ────────────────────────────────────────────────────────────────
 const { CONTAINERS, HOUR, validInterval, partitionsFor: makePartitions, policyFor } = require('./privacy/session-policy');
 const discord = require('./privacy/discord-workspace');
+const {createMonitor,watchPower}=require('./privacy/notification-power');
+const tabTransfer = require('./tab-transfer');
 // The shipping app includes the multi-account workspace. Plain test fixtures
 // can still exercise the five-container defaults without opening 20 pages.
 const discordWorkspace = require('../../package.json').ramWorkspace === 'discord' ||
@@ -251,6 +253,7 @@ const desktop = createDesktopAlert();
 const canIllustrate = process.platform === 'darwin';
 const alerts = createPrivateAlerts({ Notification, desktop, burstLimit:discordWorkspace ? discord.slots.length : 10 });
 const alertTabs = new Map();
+let power=null, nextReconnect=0;
 let alertDefault = defaultStyle();
 let alertPrefs = {enabled:false, locked:false, previews:true, toneForSilent:true, illustrated:canIllustrate, ...alertDefault};
 let retainedRoute = false;
@@ -267,11 +270,12 @@ delete process.env.RAM_TELEGRAM_CHAT_ID;
 let telegramStore;
 function telegramAllowed() {
   return profileSessionReady() && !!telegramStore && !networkStatus().blocked &&
-    (!isScreenLocked || alertPrefs.locked) &&
+    (!alertsLocked() || alertPrefs.locked) &&
     (ghost.phase!=='connected' || appliedRoutes.get(telegramStore)===ghost.endpoint);
 }
 const telegram = require('./privacy/telegram').createRelay({
   fetch:(url,options)=>telegramStore.fetch(url,options),
+  online:()=>net.isOnline(),
   canSend:telegramAllowed,
   notify:message=>{
     if (!isScreenLocked && !desktop.locked()) sendGlobalProfileWindows('telegram:status',message);
@@ -279,7 +283,7 @@ const telegram = require('./privacy/telegram').createRelay({
 });
 function telegramState(ws) {
   if (!ws || ws.profile || ws.win.isDestroyed() || isScreenLocked || !profileSessionReady() || desktop.locked()) return null;
-  return {owner:activeProfileUuid,...telegram.state()};
+  return {owner:activeProfileUuid,lockedAlerts:alertPrefs.locked,...telegram.state()};
 }
 handle('telegram:setup',e=>{
   if (!setupChat || !telegramState(winStateFor(e.sender)) || BrowserWindow.fromWebContents(e.sender)!==mainWindow) return '';
@@ -316,6 +320,8 @@ handle('telegram:manage',(e,action,input)=>{
     } catch {return {ok:false,error:'Could not save Telegram settings.'};}
     if (input.owner!==activeProfileUuid) return stale;
     telegram.configure(parsed.value);
+    updatePreviewMode();
+    updatePower();
     sendGlobalProfileWindows('telegram:changed');
     return {ok:true,state:telegramState(ws)};
   });
@@ -335,7 +341,7 @@ function clearInbox() {
 }
 function workspaceState(ws) {
   if (!discordWorkspace || !alertState(ws).writable || desktop.locked()) return null;
-  return {...workspacePrefs,owner:activeProfileUuid,index:ws.part,
+  return {...workspacePrefs,owner:activeProfileUuid,index:ws.part,extraNumber:ws.extraNumber,
     divided:workspaceParts?.length===4,unread:inbox.unread(),badges:inbox.badges(ws.tabViews)};
 }
 handle('discord:workspace',e=>workspaceState(winStateFor(e.sender)));
@@ -384,11 +390,36 @@ function profileSessionReady() {
   return !!activeProfileKey && !activeProfileIsDecoy && !profileSwitchInProgress &&
     !panicPromise && !resetting && !quitting;
 }
+function updatePower() {
+  if (!power) return;
+  const relay=telegram.state();
+  const eligible=profileSessionReady() && [...alertTabs.keys()].some(wc=>eligibleDiscordTab(wc));
+  const restored=power.update({
+    mode:alertPrefs.powerMode || 'off',eligible,
+    permitted:!isScreenLocked || alertPrefs.locked,
+    telegramDetails:relay.enabled && relay.lockedMode!=='private' && alertPrefs.locked,
+    online:net.isOnline(),blocked:networkStatus().blocked
+  });
+  if (restored) telegram.resume();
+}
+function recoverNotifications(wake) {
+  updatePower();
+  if (wake) telegram.resume();
+  if (!power?.state().active || !net.isOnline() || proxyUrl || routingError || changingRoute ||
+      ghost.phase!=='blocked' || Date.now()<nextReconnect) return;
+  // Only retry a saved CyberGhost route. Never fall back to a direct connection.
+  const country=ghost.status().reconnect;
+  if (!country || (isScreenLocked && !retainedRoute)) return;
+  nextReconnect=Date.now()+60000;
+  ghost.connect(country).then(()=>{updatePower();telegram.resume();}).catch(()=>{});
+}
 function alertState(ws) {
   const writable = !!ws && !ws.profile && !isScreenLocked && profileSessionReady();
   return {
     writable, enabled:writable && alertPrefs.enabled, locked:writable && alertPrefs.locked,
     previews:writable && alertPrefs.previews,
+    powerMode:writable ? alertPrefs.powerMode || 'off' : 'off',
+    power:writable ? power?.state() : null,
     toneForSilent:writable && alertPrefs.toneForSilent,
     connected:writable && [...alertTabs.keys()].some(wc=>eligibleDiscordTab(wc) &&
       wc.getURL().startsWith('https://discord.com/channels/')),
@@ -398,6 +429,7 @@ function alertState(ws) {
   };
 }
 function notifyAlertPrefs() {
+  updatePower();
   sendGlobalProfileWindows('telegram:changed');
   if (discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
   for (const ws of windows.values()) {
@@ -412,9 +444,18 @@ function eligibleDiscordTab(wc) {
   if (!entry || entry[1].__ramPartition === PARTITIONS.get('finance')) return;
   return {ws, tabId:entry[0]};
 }
+function alertsLocked() { return isScreenLocked || desktop.locked(); }
 function canPreviewAlerts() {
-  return alertPrefs.enabled && alertPrefs.previews && !isScreenLocked && !desktop.locked() && profileSessionReady();
+  return alertPrefs.enabled && alertPrefs.previews && !alertsLocked() && profileSessionReady();
 }
+// Only the main process sees the Telegram-only copy. The card, native
+// notification, shell and inbox receive the separate local preview below.
+function needAlertText() {
+  if (!alertsLocked()) return canPreviewAlerts();
+  const relay=telegram.state();
+  return alertPrefs.locked && relay.enabled && relay.lockedMode==='full' && profileSessionReady();
+}
+function updatePreviewMode() { setPreviewMode(needAlertText()); }
 function setPreviewMode(previews, enabled = alertPrefs.enabled) {
   for (const wc of alertTabs.keys()) {
     if (!wc.isDestroyed()) wc.send('private-alert:mode',{enabled,previews});
@@ -422,6 +463,7 @@ function setPreviewMode(previews, enabled = alertPrefs.enabled) {
 }
 function registerDiscordTab(wc,frame) {
   if (alertTabs.get(wc)?.frame !== frame) alertTabs.set(wc,{frame});
+  updatePower();
 }
 function enableOpenDiscordTabs() {
   for (const ws of windows.values()) {
@@ -434,6 +476,7 @@ function enableOpenDiscordTabs() {
 }
 function forgetAlertTab(wc) {
   if (!alertTabs.delete(wc)) return;
+  updatePower();
   if (retainedRoute && !alertTabs.size) {
     retainedRoute = false;
     if (isScreenLocked) ghost.stop().catch(()=>{});
@@ -445,6 +488,7 @@ function resetAlerts() {
   alerts.clear();
   setPreviewMode(false,false);
   alertTabs.clear();
+  updatePower();
   retainedRoute = false;
   sendGlobalProfileWindows('private-alert:event',{clear:true});
 }
@@ -456,7 +500,7 @@ ipcMain.on('private-alert:allowed', e => {
   // The preload needs the permission synchronously before the site initializes.
   const tab = !isScreenLocked && discordSignal(e);
   if (tab) registerDiscordTab(e.sender,e.senderFrame);
-  e.returnValue = tab ? {previews:canPreviewAlerts()} : null;
+  e.returnValue = tab ? {previews:needAlertText()} : null;
 });
 ipcMain.on('private-alert:signal', (e,payload) => {
   const tab = discordSignal(e);
@@ -515,14 +559,13 @@ async function testTelegramAndLock(win) {
         eligibleDiscordTab(wc) && alertTabs.get(wc)===registration && wc.mainFrame===registration.frame);
     const {response}=await dialog.showMessageBox(win,{
       message:'Send two test alerts, then lock RAM and send two more?',
-      detail:'The saved Telegram chat will receive a pair of samples using your current preview settings, then two private alerts. Leave RAM locked for at least 10 seconds. Your Discord chats stay untouched.',
+      detail:'The saved Telegram chat will receive two samples using your unlocked settings and two using your locked settings. Leave RAM locked for at least 10 seconds. Your Discord chats stay untouched.',
       buttons:['Test and Lock','Cancel'],defaultId:1,cancelId:1
     });
     if (response!==0) return;
     for (const locked of [false,true]) {
       if (locked) {
-        // Let the first cards display and any unrelated alerts drain before
-        // locking, which cancels all pending unlocked deliveries.
+        // Let the first cards display and unrelated alerts drain before lock.
         await new Promise(resolve=>setTimeout(resolve,4500));
         if (!current(false) || !telegram.idle()) return await explain('Test stopped before lock. RAM or its delivery queue changed.');
         lockGlobal('manual');
@@ -551,26 +594,30 @@ handle('discord:test-pair',(e,id)=>{
 function showDiscordAlert(tab, wc, registration, payload, mode='normal') {
   const {ws,tabId} = tab;
   const valid = () => alertTabs.get(wc) === registration && !!eligibleDiscordTab(wc);
-  const previews = canPreviewAlerts();
-  const details = previews ? discordDetails(payload,mode==='normal' ? wc.getTitle() : '') : null;
+  const locked=alertsLocked();
+  const previews = !locked && canPreviewAlerts();
+  const text = previews || needAlertText() ? discordDetails(payload,mode==='normal' ? wc.getTitle() : '') : null;
+  const details = previews ? text : null;
   if (previews && !details) return;
   const illustrated = desktop.available(alertPrefs);
   const slot = discordWorkspace && discord.slots.find(s=>ws.partitions.get(s.id)===ws.tabViews.get(tabId)?.__ramPartition);
   const custom = slot && workspacePrefs.labels[slot.id];
   const style = slot && previews ? {...alertPrefs,...resolveStyle(custom,alertPrefs)} : alertPrefs;
-  const windowNumber = workspaceParts?.length===4 && ws.part!==null ? ws.part+1 : 1;
+  const windowNumber = ws.extraNumber || (ws.part ?? 0)+1;
   const source = slot ? 'Window '+windowNumber+' · '+(custom?.name || slot.short) : '';
   if (slot && details) details.source = source;
-  const delivery = mode!=='local' && telegram.forward({
+  const delivery = mode!=='local' && (!locked || alertPrefs.locked) && telegram.forward({
     source:source ? 'Discord · '+source : 'Discord notification',
-    heading:details?.heading,detail:details?.detail,redacted:!previews
+    heading:text?.heading,detail:text?.detail,locked,redacted:!locked && !previews
   },mode==='telegram-test');
   const open = () => {
-    if (!valid() || ws.win.isDestroyed()) return false;
-    if (ws.win.isMinimized()) ws.win.restore();
-    ws.win.show();
-    ws.win.focus();
-    if (!isScreenLocked) ws.win.webContents.send('private-alert:open',tabId);
+    const owner=valid() && eligibleDiscordTab(wc);
+    if (!owner) return false;
+    const win=owner.ws.win;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    if (!isScreenLocked) win.webContents.send('private-alert:open',owner.tabId);
     return true;
   };
   const view=ws.tabViews.get(tabId);
@@ -592,7 +639,7 @@ function showDiscordAlert(tab, wc, registration, payload, mode='normal') {
       inboxChanged();
     },
     failed() {
-      if (valid() && !isScreenLocked) ws.win.webContents.send('private-alert:event',{failed:true});
+      if (valid() && !isScreenLocked) eligibleDiscordTab(wc)?.ws.win.webContents.send('private-alert:event',{failed:true});
     }
   });
   return delivery;
@@ -605,11 +652,13 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
   if ((value.owner !== undefined && value.owner !== activeProfileUuid) ||
       (value.toneForSilent !== undefined && typeof value.toneForSilent !== 'boolean') ||
       (value.previews !== undefined && typeof value.previews !== 'boolean') ||
+      (value.powerMode !== undefined && !['off','ac','always'].includes(value.powerMode)) ||
       (value.illustrated !== undefined && typeof value.illustrated !== 'boolean') ||
       (value.art !== undefined && !artworks.includes(value.art)) ||
       (value.tone !== undefined && !tones.includes(value.tone))) throw Error('Invalid profile or alert style.');
   const prefs = {
     enabled:value.enabled, locked:value.enabled && value.locked,
+    powerMode:value.reset===true || !value.enabled ? 'off' : value.powerMode ?? alertPrefs.powerMode ?? 'off',
     toneForSilent:value.reset === true || (value.toneForSilent ?? alertPrefs.toneForSilent),
     previews:value.reset === true || (value.previews ?? alertPrefs.previews),
     illustrated:canIllustrate && (value.reset === true || (value.illustrated ?? alertPrefs.illustrated)),
@@ -638,7 +687,7 @@ handle('private-alert:set', (e, value) => pinGuard.queue(async () => {
     }
     alertPrefs = prefs;
     if (activating && !isScreenLocked) enableOpenDiscordTabs();
-    setPreviewMode(canPreviewAlerts());
+    updatePreviewMode();
     notifyAlertPrefs();
   }
   return alertState(ws);
@@ -927,6 +976,7 @@ async function parkPartition(partition) {
 // A PIN-protected profile starts without a decryption key. Wiping its
 // saved tabs must still work before the first unlock.
 async function clearActiveSnapshot() {
+  for (const ws of windows.values()) ws.saved=null;
   if (workspaceParts) for (const part of workspaceParts) part.tabs=[];
   if (tabSnapshotManager) return tabSnapshotManager.clear();
   if (activeProfileUuid) await clearSnapshotFiles(profileManager.profileDir(activeProfileUuid));
@@ -984,9 +1034,11 @@ async function activateProfile(profile, key) {
     launchLayout=null;
   }
   workspaceParts=null;
+  for (const ws of windows.values()) ws.saved=null;
   alertDefault = defaultStyle(styleIndex);
   alertPrefs = {
     ...resolveStyle(prefs.privateAlerts,alertDefault),
+    powerMode:['ac','always'].includes(prefs.privateAlerts?.powerMode) ? prefs.privateAlerts.powerMode : 'off',
     previews:prefs.privateAlerts?.previews !== false,
     toneForSilent:prefs.privateAlerts?.toneForSilent !== false,
     illustrated:canIllustrate && prefs.privateAlerts?.illustrated !== false,
@@ -1027,7 +1079,7 @@ async function activateProfile(profile, key) {
 function flushNotificationQueue() {
   // Never display anything while locked or in ghost (decoy) mode — spec 6.14.
   // Queued items are retained until a legitimate unlock flushes them.
-  if (isScreenLocked || activeProfileIsDecoy) return;
+  if (alertsLocked() || activeProfileIsDecoy) return;
   if (!Notification.isSupported()) { notificationQueue.length = 0; return; }
   while (notificationQueue.length) {
     const { title, body, profileUuid } = notificationQueue.shift();
@@ -1051,11 +1103,12 @@ function displayAppNotice(title,body) {
 function sendNotification(title, body) {
   // Ghost (decoy) mode: hard-drop — never queue, never display (spec 6.14).
   if (activeProfileIsDecoy) return;
-  if (!isScreenLocked || alertPrefs.locked) telegram.forward({
+  const locked=alertsLocked();
+  if (!locked || alertPrefs.locked) telegram.forward({
     source:'RAM Browser notification',heading:title,detail:body,
-    redacted:isScreenLocked || desktop.locked() || !alertPrefs.previews
+    locked,redacted:!locked && !alertPrefs.previews
   });
-  if (isScreenLocked) {
+  if (locked) {
     notificationQueue.push({ title, body, profileUuid: activeProfileUuid });
     // Bounded queue: drop oldest when full so a chatty page can't grow memory
     if (notificationQueue.length > NOTIFICATION_QUEUE_MAX) notificationQueue.shift();
@@ -1098,8 +1151,8 @@ function hardenGuestWebContents(contents, ownerWin = null) {
  *   window. Only PIN-less, non-hidden profiles may be opened this way
  *   (opening via menu must never bypass PIN verification).
  */
-async function createBrowserWindow(profile = null, part = null) {
-  const isPrimary = !profile && !mainWindow;
+async function createBrowserWindow(profile = null, part = null, incoming = null, restored = null) {
+  const isPrimary = !profile && !mainWindow && !incoming && !restored;
 
   // Partition set for this window. Profile windows get namespaced partitions,
   // configured through the exact same hardening path as the global ones.
@@ -1118,6 +1171,7 @@ async function createBrowserWindow(profile = null, part = null) {
   }
 
   const win = new BrowserWindow({
+    show: !incoming && !restored,
     width: 1280,
     height: 840,
     // Small enough that macOS Fill & Arrange can tile four windows into
@@ -1145,13 +1199,33 @@ async function createBrowserWindow(profile = null, part = null) {
   });
 
   const winState = {
+    incoming, moveReady:false,
     part:discordWorkspace && isPrimary && part===null ? 0 : part,
     win,
     profile: profile ? { uuid: profile.uuid, name: profile.name, color: profile.color } : null,
     partitions: winPartitions,
     tabViews: new Map()
   };
+  if (incoming) {
+    winState.returnTo=incoming.from;
+    assignExtraNumber(winState);
+  } else if (restored) {
+    winState.saved=restored.saved;
+    winState.returnTo=mainWindow.id;
+    winState.restoring=true;
+    if (restored.number>(workspaceParts?.length || 1) &&
+        ![...windows.values()].some(w=>w.extraNumber===restored.number)) winState.extraNumber=restored.number;
+    else assignExtraNumber(winState);
+    tabTransfer.restoreBounds(require('electron').screen,win,restored.bounds);
+  }
   windows.set(win.id, winState);
+  win.on('focus',()=>{ winState.focusTime=Date.now(); });
+  const savePosition=()=>{
+    if (winState.extraNumber && winState.moveReady && !quitting && !resetting && !isScreenLocked &&
+        !profileSwitchInProgress && !panicPromise && winState.saved) saveWorkspace();
+  };
+  win.on('moved',savePosition);
+  win.on('resized',savePosition);
   if (isPrimary) mainWindow = win;
   if (part!==null && mainWindow && !mainWindow.isDestroyed()) {
     const [x,y] = mainWindow.getPosition();
@@ -1243,6 +1317,9 @@ async function createBrowserWindow(profile = null, part = null) {
     }
     winState.tabViews.clear();
     windows.delete(win.id);
+    winState.incoming?.resolve(false);
+    if (winState.extraNumber && !quitting && !resetting && !isScreenLocked &&
+        !profileSwitchInProgress && !panicPromise && winState.saved && mainWindow) saveWorkspace();
     if (!windows.size) desktop.clear();
     if (winState.profile) {
       const parts = [...winState.partitions.values()];
@@ -1256,7 +1333,7 @@ async function createBrowserWindow(profile = null, part = null) {
       });
     }
     if (win === mainWindow) mainWindow = null;
-    if (discordWorkspace && ![...windows.values()].some(w=>w.part!==null)) workspaceParts=null;
+    if (discordWorkspace && ![...windows.values()].some(w=>w.part!==null || w.extraNumber)) workspaceParts=null;
   });
 
   win.loadFile(path.join(__dirname, '../../phantom-browser-ui.html'));
@@ -1437,7 +1514,9 @@ function getOrCreateTabView(ws, tabId, partition, initialURL) {
     Menu.buildFromTemplate(items).popup({ window: ws.win });
   });
 
-  hardenGuestWebContents(view.webContents, ws.win);
+  // Navigation, find and context menu callbacks close over these bindings.
+  // The window-open handler above also follows them when the page moves.
+  view.setOwner = (owner,id) => { ws=owner; tabId=id; };
   view.__ramPartition = resolvedPartition; // for container-move detection in tabview:navigate
   ws.tabViews.set(tabId, view);
   return view;
@@ -1458,6 +1537,94 @@ function destroyTabView(ws, tabId) {
   ws.tabViews.delete(tabId);
   revokeVaultGrant(`${ws.win.id}:${tabId}`);
 }
+
+// Normal windows share one profile's partitions. Isolated profile windows
+// have their own temporary stores and must never exchange pages.
+function assignExtraNumber(ws) {
+  if (ws.part!==null || ws.win===mainWindow || ws.extraNumber) return;
+  const used=new Set([...windows.values()].map(w=>w.extraNumber));
+  let number=(workspaceParts?.length || 1)+1;
+  while (used.has(number)) number++;
+  ws.extraNumber=number;
+}
+
+handle('tabs:move-window',e=>{
+  const ws=winStateFor(e.sender);
+  return {incoming:!!ws.incoming,detached:!!ws.extraNumber,locked:isScreenLocked && !ws.profile};
+});
+listen('tabs:ready',e=>{
+  const ws=winStateFor(e.sender);
+  ws.moveReady=true;
+  ws.incoming?.resolve(true);
+  if (ws.restoring) {
+    ws.restoring=false;
+    ws.win.show();
+  }
+});
+
+handle('tabs:move',async(e,{tab,action,point})=>{
+  const source=winStateFor(e.sender);
+  const epoch=sessionEpoch, owner=activeProfileUuid;
+  const usable=ws=>ws && !ws.profile && ws.moveReady && !ws.win.isDestroyed() &&
+    !ws.win.webContents.isDestroyed() && !ws.win.webContents.isCrashed() &&
+    ws.win.webContents.getURL()===shellURL && ws.partitions===PARTITIONS;
+  const allowed=()=>!isScreenLocked && !desktop.locked() && profileSessionReady() &&
+    epoch===sessionEpoch && activeProfileUuid===owner && usable(source);
+  if (!allowed() || source.moving || !['new','back','drop'].includes(action) ||
+      typeof tab?.id!=='string' || typeof tab.url!=='string' || typeof tab.title!=='string' ||
+      !source.partitions.has(tab.container)) return false;
+  const view=source.tabViews.get(tab.id);
+  if (view ? view.__ramPartition!==source.partitions.get(tab.container) :
+      (tab.url && !tab.deferred && !tab.failed)) return false;
+  let target,created;
+  if (action==='back') {
+    target=windows.get(source.returnTo);
+    if (!target) return false;
+  } else if (action==='drop') {
+    if (![point?.x,point?.y].every(n=>Number.isInteger(n) && Math.abs(n)<100000)) return false;
+    target=tabTransfer.dropDestination([...windows.values()].sort((a,b)=>(b.focusTime||0)-(a.focusTime||0)),source,point);
+  }
+  source.moving=true;
+  let timer;
+  try {
+    if (!target) {
+      let resolve;
+      const ready=new Promise(done=>{resolve=done;});
+      created=await createBrowserWindow(null,null,{from:source.win.id,resolve});
+      target=windows.get(created.id);
+      tabTransfer.positionWindow(require('electron').screen,created,source.win,action==='drop'?point:null);
+      timer=setTimeout(()=>resolve(false),10000);
+      if (!await ready) return false;
+    }
+    if (!allowed() || !usable(target) || target===source || target.moving ||
+        source.tabViews.get(tab.id)!==view || view?.webContents.isDestroyed()) return false;
+    const incoming=tabTransfer.transfer(source,target,tab,view,vaultGrantedOrigins);
+    created=null; // target now owns the live page
+    target.incoming=null;
+    assignExtraNumber(target);
+    // Preserve the moved entry even if quit arrives before either renderer
+    // posts its next snapshot. The new window owns this entry immediately.
+    const old=source.saved;
+    const entry=old?.tabs.find(t=>t.tabId===tab.id);
+    if (entry) {
+      old.tabs=old.tabs.filter(t=>t!==entry);
+      target.saved ||= {tabs:[],activeIndex:0};
+      target.saved.activeIndex=target.saved.tabs.length;
+      target.saved.tabs.push({...entry,tabId:incoming.id,url:incoming.url});
+      if (workspaceParts && target.part!==null) workspaceParts[target.part]=target.saved;
+      saveWorkspace();
+    }
+    if (target.win.isMinimized()) target.win.restore();
+    target.win.show();
+    target.win.focus();
+    inboxChanged();
+    return true;
+  } finally {
+    clearTimeout(timer);
+    source.moving=false;
+    if (created && !created.isDestroyed()) created.destroy();
+  }
+});
 
 handle('tabview:navigate', (e, { tabId, url, partition }) => {
   const ws = winStateFor(e.sender);
@@ -1546,6 +1713,46 @@ app.on('web-contents-created', (_event, contents) => {
 
 
 // ── Custom minimal menu bar ───────────────────────────────────────────────────
+// A tab that has been pulled out is still an open account. Reopening
+// missing slots must not create a second Discord page for that account.
+function discordSlotsIn(ws) {
+  const slots=new Set();
+  for (const view of ws.tabViews.values()) {
+    if (view.webContents.isDestroyed() || !isDiscord(view.webContents.getURL())) continue;
+    const slot=discord.slots.find(s=>ws.partitions.get(s.id)===view.__ramPartition);
+    if (slot) slots.add(slot.id);
+  }
+  for (const tab of ws.saved?.tabs || []) if (isDiscord(tab.url)) slots.add(tab.container);
+  return slots;
+}
+
+function discordSlotsElsewhere(destination) {
+  const slots=new Set();
+  for (const ws of windows.values()) {
+    if (ws===destination || ws.profile || ws.win.isDestroyed()) continue;
+    for (const id of discordSlotsIn(ws)) slots.add(id);
+  }
+  return [...slots];
+}
+
+// Resolve a named account against live windows before opening a missing tab.
+// No saved names, cookies or page contents need to leave the workspace.
+handle('discord:open-slot',(e,owner,id)=>{
+  const source=winStateFor(e.sender);
+  const slot=discord.slots.find(s=>s.id===id);
+  if (!slot || !workspaceState(source) || activeProfileUuid!==owner) return false;
+  const regular=[...windows.values()].filter(w=>!w.profile && !w.win.isDestroyed() && w.partitions===PARTITIONS);
+  const part=workspaceParts?.length===4 ? discord.groups.indexOf(slot.group) : 0;
+  const target=regular.find(w=>discordSlotsIn(w).has(id)) ||
+    regular.find(w=>w.part===part) || regular.find(w=>w.win===mainWindow) || source;
+  if (!target.moveReady || target.moving || target.win.webContents.isCrashed()) return false;
+  if (target.win.isMinimized()) target.win.restore();
+  target.win.show();
+  target.win.focus();
+  target.win.webContents.send('discord:show-slot',owner,id);
+  return true;
+});
+
 function buildAppMenu(profiles = []) {
   // Menu actions target the focused window so New Tab / Reload / etc. work in
   // whichever window the user is using; fall back to the primary window.
@@ -1577,13 +1784,21 @@ function buildAppMenu(profiles = []) {
       submenu: [
         { label: 'New Tab', accelerator: 'CommandOrControl+T', click: () => send('menu:new-tab') },
         { label: discordWorkspace ? 'Open 20 Discord Tabs' : 'Open Four Discord Tabs', click: () => {
-          if (workspaceParts?.length!==4) return send('menu:discord-tabs');
           if (isScreenLocked || !profileSessionReady()) return;
+          if (workspaceParts?.length!==4) {
+            const ws=windows.get((BrowserWindow.getFocusedWindow() || mainWindow)?.id);
+            if (!ws || ws.profile || !discordWorkspace) return send('menu:discord-tabs');
+            const destination=windows.get(mainWindow?.id) || ws;
+            destination.win.webContents.send('menu:discord-tabs',discordSlotsElsewhere(destination));
+            return;
+          }
           workspaceParts.forEach((part,i)=>{
             const existing=[...windows.values()].find(w=>w.part===i);
-            if (existing) existing.win.webContents.send('menu:discord-tabs');
+            const elsewhere=discordSlotsElsewhere(existing);
+            if (existing) existing.win.webContents.send('menu:discord-tabs',elsewhere);
             else {
-              if (!part.tabs.length) part.tabs=discord.initialTabs().slice(i*5,i*5+5);
+              if (!part.tabs.length) part.tabs=discord.initialTabs().slice(i*5,i*5+5).filter(t=>!elsewhere.includes(t.container));
+              if (!part.tabs.length) return;
               createBrowserWindow(null,i);
             }
           });
@@ -1672,10 +1887,21 @@ app.whenReady().then(async () => {
       /^https:\/\/api\.telegram\.org\/bot[0-9]+:[a-zA-Z0-9_-]+\/sendMessage$/.test(details.url);
     done({cancel:!allowed});
   });
+  const {powerMonitor,powerSaveBlocker}=require('electron');
+  if (process.platform==='darwin') power=createMonitor({
+    blocker:powerSaveBlocker,monitor:powerMonitor,
+    watch:(report,failed)=>watchPower(app.isPackaged,report,failed),
+    screen:off=>powerMonitor.emit('ram-display-sleep',off),
+    changed:state=>{
+      if (!isScreenLocked && profileSessionReady()) sendGlobalProfileWindows('private-alert:power',state);
+    },
+    recover:recoverNotifications
+  });
   desktop.watch(locked=>{
-    if (locked) telegram.stop();
+    if (locked) telegram.lock(alertPrefs.locked);
     sendGlobalProfileWindows('telegram:changed');
-    setPreviewMode(!locked && canPreviewAlerts());
+    updatePreviewMode();
+    if (!locked) flushNotificationQueue();
     if (locked) sendGlobalProfileWindows('private-alert:event',{clear:true});
     inboxChanged();
     if (!locked && discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
@@ -2075,6 +2301,8 @@ handle('wipe:container', async (e, { container }) => {
       part.tabs=part.tabs.filter(tab=>tab.container!==container);
     }
     sendGlobalProfileWindows('private-alert:event',{clear:true});
+    for (const state of windows.values()) if (state.saved && state.partitions.get(container)===partition)
+      state.saved.tabs=state.saved.tabs.filter(tab=>tab.container!==container);
     await Promise.all([clearPartition(partition),clearSavedWindows(CONTAINERS.includes(container) ? targetProfile : null,container)]);
     // destroyTabView revoked the selected container's grants.
     return { ok: true, container };
@@ -2487,10 +2715,11 @@ listen('settings:report-reset',    (_e, enabled) => { reportResetOnWipe = Boolea
 function lockGlobal(reason) {
   if (!activeProfileHasPin) return;
   isScreenLocked = true;
-  telegram.stop();
+  telegram.lock(alertPrefs.locked);
   sendGlobalProfileWindows('telegram:changed');
   inboxChanged();
-  setPreviewMode(false);
+  updatePreviewMode();
+  updatePower();
   desktop.clear();
   lockEpoch++;
   sessionEpoch++;
@@ -2533,7 +2762,7 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
     sendGlobalProfileWindows('discord:workspace-changed');
     inboxChanged();
   }
-  setPreviewMode(canPreviewAlerts());
+  updatePreviewMode();
   retainedRoute = false;
   notifyStoragePolicy();
   notifyAlertPrefs();
@@ -2541,41 +2770,65 @@ handleAuth('security:unlock', async (e, {uuid,pin}) => {
   return checked;
 });
 
-// Only designated workspace windows contribute to a shared snapshot.
-// Ordinary and isolated secondary windows never overwrite it.
-listen('tabs:snapshot', (e, { tabs, activeIndex }) => {
+// Keep a single writer for all regular windows. Isolated profiles and
+// secondary windows that never received a tab cannot replace this layout.
+function saveWorkspace() {
+  const primary=mainWindow && windows.get(mainWindow.id);
+  const parts=workspaceParts || (primary?.saved ? [primary.saved] : null);
+  if (!parts || !tabSnapshotManager) return;
+  const {tabs,activeIndex,detached}=tabTransfer.packLayout(parts,windows);
+  if (!tabs.length) clearActiveSnapshot().catch(()=>{});
+  else tabSnapshotManager.write(tabs,activeIndex,detached);
+}
+
+listen('tabs:snapshot', (e, { tabs, activeIndex, remember }) => {
   if (quitting || isScreenLocked || profileSwitchInProgress || resetting || panicPromise) return;
   const ws = winStateFor(e.sender);
   if (!ws || ws.profile) return;
-  if (workspaceParts) {
-    if (!workspaceParts[ws.part]) return;
-    workspaceParts[ws.part]={tabs,activeIndex};
-    tabs=workspaceParts.flatMap(part=>part.tabs);
-    activeIndex=workspaceParts[0].activeIndex;
-  } else if (ws.win!==mainWindow) return;
-  if (!tabs.length) clearActiveSnapshot().catch(()=>{});
-  else tabSnapshotManager?.write(tabs, activeIndex);
+  if (remember===false) {clearActiveSnapshot().catch(()=>{});return;}
+  ws.saved={tabs,activeIndex};
+  if (workspaceParts && ws.part!==null) workspaceParts[ws.part]=ws.saved;
+  else if (ws.win!==mainWindow && !ws.extraNumber) return;
+  saveWorkspace();
 });
 
 handle('tabs:restore', async e => {
   const ws=winStateFor(e.sender);
   if (!ws || ws.profile || isScreenLocked || !tabSnapshotManager) return null;
-  if (discordWorkspace && ws.part!==null) {
-    if (!workspaceParts && ws.win===mainWindow) {
-      const manager=tabSnapshotManager;
-      const snapshot=await manager.read();
-      if (isScreenLocked || manager!==tabSnapshotManager || resetting || panicPromise || ws.win.isDestroyed()) return null;
-      if (snapshot?.unavailable) return snapshot;
-      workspaceParts=discord.distribute(snapshot,workspacePrefs.split);
-      for (let i=1;i<workspaceParts.length;i++) {
-        if (workspaceParts[i].tabs.length && ![...windows.values()].some(w=>w.part===i))
-          await createBrowserWindow(null,i);
-      }
-      sendGlobalProfileWindows('discord:workspace-changed');
+  if (ws.extraNumber) return ws.saved || null;
+  if (ws.win!==mainWindow) return ws.part!==null ? workspaceParts?.[ws.part] || null : null;
+  if (workspaceParts) return workspaceParts[0];
+  if (ws.saved) return ws.saved;
+  const manager=tabSnapshotManager;
+  const snapshot=await manager.read();
+  const valid=()=>!isScreenLocked && manager===tabSnapshotManager && !resetting &&
+    !profileSwitchInProgress && !panicPromise && !quitting && !ws.win.isDestroyed();
+  if (!valid()) return null;
+  if (snapshot?.unavailable) return snapshot;
+  const {base,detached}=tabTransfer.unpackLayout(snapshot);
+  if (discordWorkspace) {
+    workspaceParts=discord.distribute(base,workspacePrefs.split);
+    ws.saved=workspaceParts[0];
+    for (let i=1;i<workspaceParts.length;i++) {
+      if (!valid()) return null;
+      if (workspaceParts[i].tabs.length && ![...windows.values()].some(w=>w.part===i))
+        await createBrowserWindow(null,i);
     }
-    return workspaceParts?.[ws.part] || null;
+  } else ws.saved=base || {tabs:[],activeIndex:0};
+  // Seed every group before any child renderer can post a partial startup
+  // snapshot. Window IDs change between launches, so rebind Move Tab Back.
+  const parents=new Map([[1,ws.win.id]]);
+  for (const w of windows.values()) if (w.part!==null) parents.set(w.part+1,w.win.id);
+  const restored=[];
+  for (const group of detached) {
+    if (!valid()) return null;
+    const win=await createBrowserWindow(null,null,null,group);
+    parents.set(group.number,win.id);
+    restored.push([windows.get(win.id),group.from]);
   }
-  return ws.win===mainWindow ? tabSnapshotManager.read() : null;
+  for (const [child,from] of restored) child.returnTo=parents.get(from) || ws.win.id;
+  if (discordWorkspace) sendGlobalProfileWindows('discord:workspace-changed');
+  return ws.saved;
 });
 
 

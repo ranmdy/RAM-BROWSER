@@ -22,7 +22,8 @@ test('Telegram setup, redaction, destination changes, persistence and removal',a
     page=await app.firstWindow();
     await page.waitForSelector('.tab.active');
     await app.evaluate(({session,Notification})=>{
-      Notification.prototype.show=function(){};
+      globalThis.notices=[];
+      Notification.prototype.show=function(){notices.push([this.title,this.body]);};
       Notification.removeGroup=()=>{};
       globalThis.deliveries=[];
       session.fromPartition('ram-telegram').protocol.handle('https',async req=>{
@@ -42,6 +43,7 @@ test('Telegram setup, redaction, destination changes, persistence and removal',a
     await launch(true);
     await expect(page.locator('#tgChat')).toHaveValue(first);
     await expect(page.locator('#tgEnabled')).not.toBeChecked();
+    await expect(page.locator('#tgLocked')).toHaveValue('private');
     expect(await messages()).toHaveLength(0);
     if (process.env.RAM_TELEGRAM_SCREENSHOT) await page.screenshot({path:process.env.RAM_TELEGRAM_SCREENSHOT});
     await page.fill('#tgToken',token);
@@ -111,6 +113,55 @@ test('Telegram setup, redaction, destination changes, persistence and removal',a
     expect((await messages())[1].text).toBe('RAM Browser · Private notification');
     await page.keyboard.type('4862');
     await expect(page.locator('#pinOverlay')).toBeHidden();
+    if (process.platform==='darwin') {
+      await page.click('[data-section=notifications]');
+      await expect(page.locator('#powerMode')).toHaveValue('off');
+      await page.selectOption('#powerMode','always');
+      const power=()=>page.evaluate(async()=>(await phantom.privateAlerts.get()).power);
+      await expect.poll(async()=>(await power())?.reason,{timeout:12000}).toMatch(/^(active|low)$/);
+      const awake=(await power()).active;
+      if (awake) {
+        const assertions=()=>require('node:child_process').execFileSync('/usr/bin/pmset',['-g','assertions'],{encoding:'utf8'})
+          .split('\n').filter(line=>line.includes('pid '+app.process().pid+'(')).join('\n');
+        await expect.poll(assertions).toMatch(/NoIdleSleepAssertion|PreventUserIdleSystemSleep/);
+        expect(assertions()).not.toMatch(/NoDisplaySleepAssertion|PreventUserIdleDisplaySleep/);
+      }
+      await page.click('#previewAlerts + span');
+      await expect(page.locator('#previewAlerts')).toBeEnabled();
+      await page.click('[data-section=telegram]');
+      await page.selectOption('#tgLocked','full');
+      await expect(page.locator('#tgLockedWarning')).toContainText('Everyone');
+      await page.click('#tgSave');
+      await expect(page.locator('#tgFeedback')).toContainText('saved');
+      await page.click('#settingsBack');
+      await app.evaluate(({powerMonitor})=>powerMonitor.emit('ram-display-sleep',true));
+      await send();
+      await expect.poll(messages,{timeout:6000}).toHaveLength(3);
+      expect((await messages())[2].text).toContain('Example sender\nExample text');
+      await app.evaluate(({powerMonitor})=>powerMonitor.emit('lock-screen'));
+      await expect(page.locator('#pinOverlay')).toBeVisible();
+      await app.evaluate(()=>guest().executeJavaScript('void new Notification("Alex (#chat, Lounge)",{body:"Locked sample"})'));
+      await expect.poll(messages,{timeout:6000}).toHaveLength(4);
+      const full=(await messages())[3].text;
+      expect(full).toContain('Alex (#chat, Lounge)\nLocked sample');
+      if (exe) expect(full).toContain('Window 1 · D1');
+      const generic=['RAM Browser','You have a new notification.'];
+      expect(await app.evaluate(()=>notices.slice(-2))).toEqual([generic,generic]);
+      expect(await page.evaluate(()=>phantom.telegram.get())).toBeNull();
+      await expect(page.locator('#lockedAlert')).not.toContainText('Locked sample');
+      await app.evaluate(({powerMonitor})=>{
+        powerMonitor.emit('ram-display-sleep',false);
+        powerMonitor.emit('unlock-screen');
+      });
+      await page.keyboard.type('4862');
+      await expect(page.locator('#pinOverlay')).toBeHidden();
+      if (exe) expect(JSON.stringify(await page.evaluate(()=>phantom.discord.inbox()))).not.toContain('Locked sample');
+      await open();
+      await expect(page.locator('#tgLocked')).toHaveValue('full');
+      await page.fill('#tgChat','7777');
+      await expect(page.locator('#tgLocked')).toHaveValue('private');
+      await page.click('#settingsBack');
+    }
     const stale=await page.evaluate(()=>phantom.telegram.get());
     const switched=await page.evaluate(async()=>{
       const other=await phantom.profiles.create({name:'Other'});
@@ -118,6 +169,7 @@ test('Telegram setup, redaction, destination changes, persistence and removal',a
     });
     expect(switched.result).toBe('ok');
     expect((await page.evaluate(()=>phantom.telegram.get())).configured).toBe(false);
+    expect((await page.evaluate(()=>phantom.privateAlerts.get())).powerMode).toBe('off');
     expect((await page.evaluate(value=>phantom.telegram.manage('test',value),stale)).ok).toBe(false);
     expect((await page.evaluate(uuid=>phantom.profiles.switch(uuid,'4862'),uuid)).result).toBe('ok');
     await open();
@@ -127,7 +179,7 @@ test('Telegram setup, redaction, destination changes, persistence and removal',a
     expect((await page.evaluate(()=>phantom.telegram.get())).configured).toBe(false);
     await page.evaluate(()=>phantom.notify('RAM Browser','Disconnected'));
     await page.waitForTimeout(400);
-    expect(await messages()).toHaveLength(2);
+    expect(await messages()).toHaveLength(process.platform==='darwin'?4:2);
   }finally{
     await app?.close();
     fs.rmSync(dir,{recursive:true,force:true});

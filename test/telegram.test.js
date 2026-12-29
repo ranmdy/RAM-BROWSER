@@ -3,7 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {settings,formatAlert,post,createRelay}=require('../src/main/privacy/telegram');
 const token='1000000:'+'x'.repeat(35);
-const config={token,chat:'-10000000001',topic:'22',enabled:true,previews:false};
+const config={token,chat:'-10000000001',topic:'22',enabled:true,previews:false,lockedMode:'private'};
 const ok=async()=>({ok:true,json:async()=>({ok:true})});
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -106,4 +106,51 @@ test('two-tab receipts exclude unrelated messages and fail closed on rejection o
   assert.equal(await pending,false);
   assert.equal(relay.idle(),true);
   assert.deepEqual(sent,['A\n\nB','Rejected']);
+});
+
+test('locked sharing is private by default and independent from unlocked previews',async()=>{
+  const sent=[];
+  const relay=createRelay({canSend:()=>true,fetch:async(_,opts)=>{sent.push(JSON.parse(opts.body).text);return ok();}});
+  for (const lockedMode of [undefined,'invalid','private','source','full']) {
+    relay.configure({...config,lockedMode});
+    assert.equal(await relay.forward({locked:true,source:'Tab A',heading:'Alex',detail:'Preview'},true),true);
+  }
+  assert.deepEqual(sent,[...Array(3).fill('RAM Browser · Private notification'),'Tab A','Tab A\nAlex\nPreview']);
+});
+
+test('locking redacts pending alerts, preserves opted-in previews and respects revocation',async()=>{
+  const sent=[];
+  const relay=createRelay({canSend:()=>true,fetch:async(_,opts)=>{sent.push(JSON.parse(opts.body).text);return ok();}});
+  for(const lockedMode of ['private','source','full']) {
+    relay.configure({...config,previews:true,lockedMode});
+    const receipt=relay.forward({source:'Tab Z',heading:'Jo',detail:'Text'},true);
+    relay.lock(true);
+    assert.equal(await receipt,true);
+  }
+  const receipt=relay.forward({source:'Cancelled'},true);
+  relay.lock(false);
+  assert.equal(await receipt,false);
+  assert.deepEqual(sent,['RAM Browser · Private notification','Tab Z','Tab Z\nJo\nText']);
+});
+
+test('offline alerts expire in memory and resume only for the original destination',async()=>{
+  let online=false,time=0;
+  const sent=[];
+  const relay=createRelay({now:()=>time,online:()=>online,canSend:()=>true,
+    fetch:async(_,opts)=>{sent.push(JSON.parse(opts.body).text);return ok();}});
+  relay.configure(config);
+  relay.forward({source:'Waiting'});
+  await wait(250);
+  assert.match(relay.state().status,/Retrying/);
+  relay.lock(true);
+  online=true;time+=4000;relay.resume();
+  await wait(250);
+  assert.deepEqual(sent,['RAM Browser · Private notification']);
+  online=false;time+=4000;
+  relay.forward({source:'Stale'});
+  await wait(250);
+  online=true;time+=301000;relay.resume();
+  await wait(250);
+  assert.match(relay.state().status,/expired/);
+  assert.equal(sent.length,1);
 });

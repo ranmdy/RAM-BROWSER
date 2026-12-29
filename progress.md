@@ -1,8 +1,10 @@
 # RAM Browser progress
 
-**22 December 2026 · Version 0.1.3 · Personal Mac testing**
+**29 December 2026 · Version 0.1.6 · Personal Mac testing**
 
-RAM Browser is installed as one app on the test Mac. The regular workspace reopened after the latest update, and accounts that were signed in immediately beforehand stayed signed in. The previous 0.1.2 app is available locally for rollback. The current feature set is complete for personal testing. No public installer has been released.
+Version 0.1.6 installed on the test Mac after a normal quit. The installed build and the retained 0.1.5 rollback copy matched the updater’s recorded signatures. The previously missing account tab returned. The original snapshot saved a combined list, so detach that tab once more on 0.1.6. No personal installer was uploaded.
+
+[Changelog](CHANGELOG.md) · [Completed work](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aclosed%20label%3Adone) · [Next verification](https://github.com/ranmdy/RAM-BROWSER/milestone/2)
 
 [Setup and updates](README.md) · [User guide](docs/USER-GUIDE.md) · [Engineering report](docs/PROJECT-REPORT.md) · [Test results](REVIEW-CHECKLIST.md)
 
@@ -10,7 +12,13 @@ RAM Browser is installed as one app on the test Mac. The regular workspace reope
 
 | Check | Result | What it establishes |
 | --- | --- | --- |
-| Automated suite | **228 passed** | 155 unit and integration tests plus 73 application tests. The final application run used one worker with no skips. |
+| Automated suite | **235 passed** | 161 unit and integration tests plus 74 application tests. The final application run used one worker with no skips. |
+| 0.1.5 → 0.1.6 | Passed in a disposable workspace | All 22 tabs and 20 separate test values survived the upgrade. After separating the account again and switching layouts, RAM restored four standard windows plus a two-tab detached window with the correct selection. |
+| Detached tabs | Passed with simulated accounts | A separate test restored 21 tabs plus one detached tab through two PIN-protected restarts. **Open tab** located a running account in another window and reopened a closed account in its original container. Live account authentication was not checked. |
+| 0.1.4 → 0.1.5 | Passed in a disposable workspace | The extracted package preserved a test bot, 22 tabs and 20 separate site values. Locked Telegram alerts defaulted to Private. New settings survived a restart. |
+| Locked delivery | Passed with fixtures | After selecting Full details, 20 simultaneous simulated Discord alerts reached the mock Telegram endpoint with the correct account labels, senders and text. All 20 native Mac notifications stayed private. Display sleep and lock events were simulated. |
+| Single-tab moves | Passed | Menu and drag moves kept a local test page running. A 22-tab test kept the original 20 simulated Discord pages and routed alerts to the moved tab. |
+| 0.1.3 → 0.1.4 | Passed in a disposable workspace | All 22 tabs and 20 distinct test values survived the upgrade, then a second restart with one tab detached and both windows PIN-locked. Real Discord accounts were not used for this check. |
 | Normal restart | Passed | One live Discord account remained signed in after quitting and reopening 0.1.2. |
 | Upgrade with a PIN | Passed | A separate live account test retained sign-in through 0.1.0 → 0.1.2 → 0.1.3. The two upgraded launches used CyberGhost US. |
 | Local website and macOS Keychain | Passed on retry | A PIN, 20 workspace tabs, a persistent sample cookie and a local storage value survived an upgrade and restart. |
@@ -25,13 +33,21 @@ RAM Browser is installed as one app on the test Mac. The regular workspace reope
 | 20 Dec | Added profile artwork, three-second tones, illustrated desktop alerts and locked redaction. [Changed alert delivery](https://github.com/ranmdy/RAM-BROWSER/commit/6b1c131) to follow Discord’s page requests. Added the [Orion window assistant](https://github.com/ranmdy/RAM-BROWSER/commit/5977323) and 20 independent account slots. |
 | 21 Dec | Added [window layouts, account labels and history](https://github.com/ranmdy/RAM-BROWSER/commit/918ac62), [Telegram forwarding](https://github.com/ranmdy/RAM-BROWSER/commit/f838af2), unread badges and multi-tab tests. Improved dragging, resizing, profile writes and local updates. Consolidated the two Mac builds under RAM Browser. |
 | 22 Dec | [Completed 0.1.3](https://github.com/ranmdy/RAM-BROWSER/commit/ac89847). Reproduced two tab-restore failures, added regression tests, verified live upgrades and installed the tested app. |
+| 27 Dec | Added [single-tab moves](docs/USER-GUIDE.md#move-a-tab-between-windows), verified the 0.1.4 installer and queued it for normal quit. |
+| 29 Dec | Added [always-on notifications](docs/USER-GUIDE.md#always-on-notifications), independent [locked Telegram details](docs/USER-GUIDE.md#forward-alerts-to-telegram) and bounded offline retries. Verified the 0.1.5 installer and queued it for normal quit. |
+| 29 Dec | Added [detached window restore and individual Discord tab recovery](docs/USER-GUIDE.md#move-a-tab-between-windows). Verified and queued 0.1.6 for normal quit. |
 
 ## What remains open
 
-1. **Original sign-out.** The first consolidated installation opened without its Discord tabs. Reopening the slots brought up sign-in prompts. Two tab-list bugs were fixed. A cause for the authentication loss has not been established. If it recurs, follow the [diagnostic checklist](docs/PROJECT-REPORT.md#investigating-a-recurrence) before resetting anything.
-2. **Live notification coverage.** Both layouts handled 20 simulated sources. A sustained test with 20 authenticated accounts, individual muted-channel checks and sleep recovery remain unverified. A ping or unread count alone cannot identify a muted channel.
-3. **Network performance.** All four CyberGhost locations passed routing checks. The reported throughput difference between browsers is unresolved. The [comparison procedure](docs/PROJECT-REPORT.md#network-performance) separates route, workload and measurement differences.
-4. **Public distribution.** Apple Developer ID signing, notarization and a real signed update remain outstanding. Current builds and rollback are local to Apple silicon Macs. Broader platform, accessibility and independent security reviews remain open.
+| Investigation | Evidence still needed |
+| --- | --- |
+| [Repeated Keychain prompt](https://github.com/ranmdy/RAM-BROWSER/issues/1) | Compare a same-build restart with an upgrade. A prompt followed an update even though previous permissions had been saved. |
+| [Original sign-out](https://github.com/ranmdy/RAM-BROWSER/issues/2) | Separate account expiry, route changes and container selection from the two corrected tab-list failures. Use the [diagnostic checklist](docs/PROJECT-REPORT.md#investigating-a-recurrence). |
+| [CyberGhost throughput](https://github.com/ranmdy/RAM-BROWSER/issues/3) | Compare matched routes, units and workloads using the [comparison procedure](docs/PROJECT-REPORT.md#network-performance). |
+| [Discord delivery](https://github.com/ranmdy/RAM-BROWSER/issues/4) and [power transitions](https://github.com/ranmdy/RAM-BROWSER/issues/5) | Verify live mutes, mentions, DMs and overnight delivery. A ping or badge alone cannot identify a muted channel. |
+| [Four-window test exit](https://github.com/ranmdy/RAM-BROWSER/issues/6) | One test process exited early. An isolated retry and the full final run passed. Investigate the cause if it recurs. |
+| [Mac distribution](https://github.com/ranmdy/RAM-BROWSER/issues/7) | Verify signing, notarization, signed updates and distribution rights. Investigate installer warnings before release. |
+| [Accessibility](https://github.com/ranmdy/RAM-BROWSER/issues/26), [independent review](https://github.com/ranmdy/RAM-BROWSER/issues/27) and [platform support](https://github.com/ranmdy/RAM-BROWSER/issues/28) | Establish the support matrix and review broader release readiness. |
 
 ## Continuing work
 

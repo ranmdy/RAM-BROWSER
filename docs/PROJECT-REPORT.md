@@ -1,6 +1,6 @@
 # RAM Browser engineering report
 
-**0.1.3 · 19–22 December 2026**
+**0.1.6 · 19–29 December 2026**
 
 [Project status](../progress.md) · [Setup](../README.md) · [User guide](USER-GUIDE.md) · [Verification checklist](../REVIEW-CHECKLIST.md)
 
@@ -8,7 +8,7 @@
 
 RAM Browser now combines everyday browsing and the multi-account workspace in a single Mac application. A fresh workspace opens 20 independent Discord sessions. Each can keep an eligible sign-in, identify its alerts and reuse the same storage after switching layouts. The browser can route its own traffic through CyberGhost and forward selected notifications to Telegram. The local updater can prepare a new build while tabs remain open.
 
-The final 0.1.3 app was installed on the test Mac. The user confirmed that the regular tabs reopened and accounts signed in immediately before the update remained signed in. The earlier unexplained sign-out remains an open investigation.
+The test Mac now runs the 0.1.6 build with 0.1.5 retained for rollback. The user confirmed that a missing account tab reappeared after reopening the account set. The [earlier unexplained sign-out](https://github.com/ranmdy/RAM-BROWSER/issues/2) and [repeated Keychain prompt](https://github.com/ranmdy/RAM-BROWSER/issues/1) have separate investigations.
 
 ## Starting point and decisions
 
@@ -30,6 +30,14 @@ The shell now has a compact tab strip, navigation controls, a locally drawn land
 The local shell and external pages use different preloads. The main process checks privileged requests and chooses the storage partition. Web pages no longer receive the active profile name. Navigation accepts supported web addresses. HTTPS upgrades, request filtering, tracking-parameter removal and redirect settings have distinct controls.
 
 The media vault requires a grant for the tab and origin. Locking the vault or ending a timed grant unloads the affected document. A disposable local page with real camera and microphone tracks confirmed document teardown. RAM’s screenshot tool masks browser controls, applies opaque redactions and checks the session again after the save dialog. Other capture tools and device combinations require separate validation.
+
+### Moving and restoring windows
+
+The [tab transfer code](../src/main/tab-transfer.js) moves the live view between regular windows in the same profile. It reassigns the page, media grants and alert destination before the new window displays the tab. Dragging a tab or choosing the menu command uses the same transfer. Moving a running page preserves its draft. A restart reloads pages and can lose unsaved input.
+
+On normal quit, one writer saves a combined encrypted list. Version 0.1.6 appends each detached group and records its size, selected tab, normal window bounds and return window. The main process recreates those groups after unlock, reassigns the new window IDs and fits the saved bounds to the available displays. If the grouping cannot be decoded, RAM restores the readable combined list. Earlier snapshots lack the information needed to recreate the old separation.
+
+**Open tab** checks live pages and pending restore entries before opening a missing Discord slot. A tab label identifies the account container. The website decides whether the session is still valid.
 
 ## Storage, PINs and cleanup
 
@@ -65,7 +73,7 @@ Both tests failed before the patch and passed afterward. Neither defect demonstr
 1. Keep the affected workspace intact. Avoid changing storage mode, disabling restore, wiping data or repeatedly guessing a PIN.
 2. Record the app version, whether it was a restart or an upgrade, the normal or forced quit path, the selected route, the number of tabs and whether **Persistent** is visible. Keep identifying details private.
 3. Distinguish a missing tab, a blocked connection, a verification prompt and a sign-in page. If RAM reports a failed restore, check disk access and retry a normal restart before changing settings.
-4. Compare the same named slot in the same profile. Use **File → Open 20 Discord Tabs** for missing slots after addressing any restore warning. A new profile or an isolated window can legitimately show fresh sign-ins.
+4. Compare the same named slot in the same profile. Use **Inbox → Tab settings → Open tab** for one account or **File → Open 20 Discord Tabs** for all missing slots after addressing any restore warning. A new profile or an isolated window can legitimately show fresh sign-ins.
 5. Reproduce with a disposable local website and the appropriate old and new builds. For live confirmation, let the account owner sign in privately and report the result. Keep passwords, tokens, pages, message text and exported session files out of logs.
 
 ## Network routing
@@ -98,11 +106,17 @@ Loaded Discord pages keep background timers active while the Mac is awake. A 65-
 
 Live testing distinguished Discord’s own ping from a desktop notification. With desktop delivery disabled, RAM saw no page request. With delivery enabled, Discord sent silent requests. The full muted, mentions-only and unmuted matrix was not established in a controlled live run. The automated suite covers permission changes, redaction, silent banners and multiple origins. Closed tabs, a sleeping Mac and activity visible only in Discord’s own UI can still produce missed alerts.
 
+### Display sleep and power
+
+The [power monitor](../src/main/privacy/notification-power.js) shares one idle sleep assertion across eligible windows. The [Mac helper](../native/NotificationPower.swift) reports display and battery changes. The option starts off. Users can choose external power only or allow battery operation above 20 percent. RAM releases the assertion when the workspace becomes ineligible. The display can sleep while the browser continues running. An actual system sleep pauses delivery. Wake and network recovery trigger a route check.
+
 ### Telegram forwarding
 
 The profile stores its bot configuration in encrypted preferences. The renderer receives configuration status and destination information without the saved token. The main process posts plain text to the fixed Telegram endpoint through a separate in-memory session that follows RAM’s route. The queue batches nearby alerts, handles short rate limits and cancels pending deliveries when the session or destination changes.
 
 A live two-tab check showed both labeled examples while unlocked and two redacted entries while PIN-locked. Telegram combined nearby entries into messages. Automated tests use a simulated endpoint and dummy values. The **Test two tabs** action stays local. **Privacy → Test Telegram and Lock…** requires confirmation and sends to the saved destination. Already delivered messages remain outside RAM’s cleanup controls.
+
+From 0.1.5, locked forwarding defaults to private text. The user can explicitly choose the source or full details for the destination. Mac notifications remain private while locked. The queue holds up to 100 alerts in memory. Eligible offline alerts expire after five minutes. A destination change cancels queued alerts, and uncertain deliveries are excluded from replay to avoid duplicates. The full-detail test used a simulated endpoint.
 
 ## Orion and local imports
 
@@ -116,7 +130,9 @@ The personal installer targets the current user’s Applications directory. Cons
 
 The local updater checks the staged and installed applications, waits for normal quit when necessary, verifies them again and exchanges the bundles. A previous application is kept for rollback. The app shows the pending state in About. A rollback changes the application version and leaves the profile in its current state. Local signing does not establish a public publisher identity.
 
-The packaged 0.1.3 app passed strict local signature verification. All 1,586 extracted entries matched the tested app, including modes and symbolic links. The package checksum matched. Public distribution still needs a Developer ID build, notarization, a signed update rehearsal and review of external component distribution. The Git branch contains source and build scripts. No installer or deployment is published by the Git push.
+The 0.1.6 installer build printed permission warnings. All 658 extracted entries matched the tested app, including file contents, modes and symbolic links. The signature and package checksum verified. Public distribution still needs a Developer ID build, notarization, a signed update rehearsal and review of external component distribution. The Git repository contains source and build scripts. The personal installer remains local.
+
+The test Mac installed 0.1.6 at normal quit. A Keychain prompt followed the update. Both builds passed local signature checks, but their ad hoc identities differ. An ordinary restart of the same approved binary still needs a controlled check. Retain the existing Keychain item and avoid broadening its access during diagnosis.
 
 ## Code map
 

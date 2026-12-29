@@ -2,9 +2,15 @@
 
 RAM Browser is a desktop browser for keeping multiple accounts open side by side. The Mac app combines everyday browsing, isolated Discord sessions, optional CyberGhost routing and customizable alerts in one window.
 
-**0.1.3 · Personal test build for Apple silicon · macOS 13 or later**
+**0.1.6 · Personal test build for Apple silicon · macOS 13 or later**
 
-The latest verification passed 155 unit and integration tests and 73 application tests. The app is locally signed. Public signing and notarization are still pending.
+[**Open issues**](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aopen) · [**Fixes**](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aclosed%20label%3Afixes) · [**Done**](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aclosed%20label%3Adone) · [**Milestones**](https://github.com/ranmdy/RAM-BROWSER/milestones) · [**Changelog**](CHANGELOG.md)
+
+**What changed in 0.1.6**
+
+Detached tabs now reopen in their own windows after a normal quit. To find an account anywhere in the workspace, choose **Inbox → Tab settings → Account tab → Open tab**. If you last quit on 0.1.5, separate that tab once more to save its window.
+
+The latest verification passed 161 unit and integration tests and 74 application tests. The app is locally signed. Public signing and notarization are still pending. The [Keychain prompt investigation](https://github.com/ranmdy/RAM-BROWSER/issues/1) remains open.
 
 [Progress](progress.md) · [User guide](docs/USER-GUIDE.md) · [Engineering report](docs/PROJECT-REPORT.md) · [Test checklist](REVIEW-CHECKLIST.md) · [Original roadmap and audit](BROWSER-REVIEW.md)
 
@@ -38,7 +44,7 @@ After installing the dependencies, build and verify the current package.
 
 ```sh
 npm run installer:mac
-(cd dist/installers && shasum -a 256 -c RAM-Browser-0.1.3-mac-arm64.pkg.sha256)
+(cd dist/installers && shasum -a 256 -c RAM-Browser-0.1.6-mac-arm64.pkg.sha256)
 ```
 
 The installer script builds one RAM Browser app, assembles a script-free Installer package and verifies the extracted app signature and install domain. It writes the versioned `.pkg` and its SHA-256 checksum to `dist/installers/`.
@@ -51,11 +57,13 @@ The app retains the previous multi-account bundle identifier and the internal `~
 
 | Task | How it works |
 | --- | --- |
-| [Manage accounts](docs/USER-GUIDE.md#using-several-discord-accounts) | Use one sign-in per account tab. Switch between one window of 20 tabs and four windows of five. Tab labels and storage follow the slot. |
+| [Manage accounts](docs/USER-GUIDE.md#using-several-discord-accounts) | Switch between one window of 20 accounts and four windows of five. To find or reopen one account, select its label in **Inbox → Tab settings** and click **Open tab**. |
+| [Move a single tab](docs/USER-GUIDE.md#move-a-tab-between-windows) | Right-click the tab and choose **Move Tab to New Window**, or drag it below the toolbar. Quit with both windows open to restore them separately. Use **Move Tab Back** to return it. |
 | [Recover missing tabs](docs/USER-GUIDE.md#keep-sign-ins-across-restarts) | If RAM reports a restore failure, check disk access and restart before changing settings. **File → Open 20 Discord Tabs** fills missing slots. It cannot renew an expired login. |
 | [Recognize alerts](docs/USER-GUIDE.md#window-layout-and-tab-alerts) | Customize a tab’s label, artwork and tone. Check red unread badges, the shared RAM inbox or optional Mac Notification Center copies. |
 | [Respect Discord mutes](docs/USER-GUIDE.md#private-discord-alerts) | Set permissions and channel rules in Discord. A sound or badge change alone produces no RAM alert. Keep the tab open and the Mac awake. |
-| [Forward to Telegram](docs/USER-GUIDE.md#forward-alerts-to-telegram) | Configure a bot and destination privately in Settings. Locked alerts omit sender, preview and tab label. |
+| [Keep Discord active with the display off](docs/USER-GUIDE.md#always-on-notifications) | Choose **Settings → Notifications → Keep Mac awake for Discord**. Enable locked alerts to continue behind the PIN. |
+| [Forward to Telegram](docs/USER-GUIDE.md#forward-alerts-to-telegram) | Choose **Settings → Telegram → Locked notification details**. Full details are opt-in. Locked alerts on the Mac stay private. |
 | [Migrate from Orion](docs/USER-GUIDE.md#bring-a-window-over-from-orion) | Preview the front window and save an encrypted address checklist. Some sites require fresh sign-in. A separate file picker handles supported cookie exports. |
 | [Control cleanup](docs/USER-GUIDE.md#privacy-boundaries) | Lock with **⌘⇧L** after setting a PIN. **⌘⇧X** triggers Panic and clears the active session, saved tabs and system clipboard. Downloads and settings can remain. |
 

@@ -5,11 +5,13 @@
 | I want to… | Where to start |
 | --- | --- |
 | Move a crowded window | [Window controls](#move-or-resize-the-window) |
+| Separate a single tab | [Move a tab between windows](#move-a-tab-between-windows) |
 | Keep a login or recover tabs | [Storage and startup](#keep-sign-ins-across-restarts) |
 | Choose a VPN route | [CyberGhost](#cyberghost-inside-ram) |
 | Manage several Discord sessions | [Accounts and windows](#using-several-discord-accounts) |
 | Recognize the source of an alert | [Artwork and sound](#notification-artwork-and-sound) |
 | Troubleshoot a missing notification | [Discord permissions and mutes](#private-discord-alerts) |
+| Keep alerts running with the display off | [Always-on notifications](#always-on-notifications) |
 | Receive alerts on another device | [Telegram](#forward-alerts-to-telegram) |
 | Bring over open sites | [Orion](#bring-a-window-over-from-orion) · [Cookie exports](#import-your-own-cookies) |
 | Understand what a wipe removes | [Privacy boundaries](#privacy-boundaries) |
@@ -18,6 +20,20 @@
 
 Drag the short horizontal grip next to **+** at the right end of the tab strip. The grip stays visible when the tabs scroll. Drag the diagonal lines at the bottom right to resize. Leave full screen first.
 
+## Move a tab between windows
+
+Right-click a tab and choose **Move Tab to New Window**, or drag the tab down past the toolbar and release. Press **Esc** before releasing to cancel.
+
+To return it, right-click the tab in the new window and choose **Move Tab Back** while the original window is still open. You can also drag the tab onto the visible tab strip of another regular RAM window in the same profile. Moving the last tab back closes the empty detached window.
+
+RAM moves the running page with its history, container and sign-in. A detached Discord tab continues receiving alerts, and **File → Open 20 Discord Tabs** skips accounts that are already open. Isolated profile windows cannot exchange tabs.
+
+Starting in **0.1.6**, keep **Settings → General → Restore tabs on startup** on and leave both windows open when you quit with **⌘Q**. After you unlock the profile, RAM reopens each detached window with its saved tabs, selected tab and position. A missing monitor moves the window onto an available screen. Closing a detached window before quitting removes it from the saved layout. Save drafts before quitting. Your storage and wipe settings still apply, and websites can expire their own sessions.
+
+Earlier versions saved one combined list. After upgrading from 0.1.5, separate the tab once more to save its window.
+
+To find one Discord account, open the inbox beside the address bar, select **Tab settings**, choose its short code or custom name under **Account tab**, then click **Open tab**. RAM brings the existing window forward or opens Discord in the same account container. To bring back all missing accounts, choose **File → Open 20 Discord Tabs** and allow the pages time to load. Leave **Remember sign-ins** unchanged.
+
 ## Keep sign-ins across restarts
 
 First check the status bar. The first workspace on a fresh Mac starts in **Persistent** mode. If you already see **Persistent**, skip to step 3. Switching modes clears that profile’s current sign-ins.
@@ -25,7 +41,7 @@ First check the status bar. The first workspace on a fresh Mac starts in **Persi
 1. Save any work in the current profile. Click **Private** in the status bar or open **Settings → Privacy**.
 2. Enable **Remember sign-ins** and confirm. Changing modes closes the profile’s regular tabs in all windows and clears its current cookies, site storage and saved tabs. It starts a fresh session for the selected mode.
 3. Sign in once in your chosen container. Select the website’s own “Stay signed in” option if offered. Return to the same profile and container after restarting. The status bar displays **Persistent**.
-4. Leave **Auto-Wipe Interval** and **Wipe on Quit** off for that profile to keep eligible sign-ins. Both are off by default when you enable persistence. Leave **Settings → General → Restore tabs on startup** on to also reopen the primary window’s saved tabs.
+4. Leave **Auto-Wipe Interval** and **Wipe on Quit** off for that profile to keep eligible sign-ins. Both are off by default when you enable persistence. Leave **Settings → General → Restore tabs on startup** on to reopen the saved workspace and its detached windows.
 
 [See the storage settings](assets/ram-storage.png)
 
@@ -90,7 +106,7 @@ A fresh **RAM Browser** workspace starts with 20 independent sessions in one win
 
 The initial profile keeps eligible sign-ins in the existing workspace folder and enables alerts with unlocked previews. Discord can still expire a session. There is no initial PIN, timer or wipe on quit. To get alerts behind the PIN screen, set a PIN and enable **Allow alerts while RAM is locked**. Panic and full wipes clear the sessions.
 
-RAM Browser keeps loaded Discord tabs running in the background while the Mac is awake. It disables [Electron timer throttling](https://www.electronjs.org/docs/latest/api/web-contents#contentssetbackgroundthrottlingallowed) on those pages. This can increase power use and keep Discord’s page visibility state at “visible” while minimized. Discord still decides when to send an alert. RAM does not simulate input, force refreshes or prevent sleep. A PIN lock with locked alerts off, a lost connection, an expired login or a system interruption can stop updates.
+RAM Browser keeps loaded Discord tabs running in the background while the Mac is awake. It disables [Electron timer throttling](https://www.electronjs.org/docs/latest/api/web-contents#contentssetbackgroundthrottlingallowed) on those pages. This can increase power use and keep Discord’s page visibility state at “visible” while minimized. Discord still decides when to send an alert. RAM does not simulate input or force refreshes. A PIN lock with locked alerts off, a lost connection, an expired login or a system interruption can stop updates.
 
 ### Window layout and tab alerts
 
@@ -121,6 +137,14 @@ RAM follows desktop notification requests from the open Discord page. RAM doesn�
 
 RAM handles the page’s Notification constructor and page calls to showNotification. Background worker notifications, closed tabs, a sleeping Mac and a quit browser are outside this feature. Rapid messages can share a card and tone. RAM Browser limits desktop alerts to twenty per five seconds in this workspace.
 
+## Always-on notifications
+
+In **Settings → Notifications**, enable **Play a sound and show an alert** and **Allow alerts while RAM is locked**. Under **Keep Mac awake for Discord**, choose **Plugged in only** for overnight use or **Plugged in or on battery** for mobile use. The default is **Off**. The battery option uses more power and pauses at 20% or below. The status below the menu shows whether RAM is keeping the Mac awake.
+
+Keep RAM open with a signed-in Discord tab, leave the laptop lid open and let the display turn off. The setting requests [prevention of automatic idle sleep](https://www.electronjs.org/docs/latest/api/power-save-blocker) for this profile while eligible tabs are open. Your lock and wipe settings still apply. Closing the last eligible tab, disabling alerts or quitting releases the request.
+
+Choosing Sleep, closing the lid or shutting down can stop delivery. After a real sleep, RAM checks the network again and respects the configured route. Discord handles its own reconnection. RAM cannot recover notifications Discord never sent. After restarting a PIN-protected profile, unlock it once to load the tabs.
+
 ## Forward alerts to Telegram
 
 **Settings → Telegram** starts off. Each profile can use a different bot and destination. This covers every account tab and window in the current profile.
@@ -129,14 +153,25 @@ RAM handles the page’s Notification constructor and page calls to showNotifica
 2. Start the bot in a private chat, or add it to a group or channel with permission to post. Enter the chat ID, including any leading minus sign. Public groups and channels can also use an @username. For a specific forum topic, fill in **Topic ID**.
 3. **Send test** immediately sends a fixed sample to the entered destination without saving or enabling forwarding. Verify the recipient. Turn on **Forward notifications** and click **Save changes**. When changing chats, leave the token field empty to reuse the saved token. **Disconnect** removes both the token and destination.
 4. Enable Discord alerts in RAM and Discord Web. RAM forwards actual notification requests, including silent ones. Badge changes, sounds and the local tab demonstration do not send Telegram messages. Browser notices such as the media vault timer also use this setting.
+5. For delivery while locked, enable **Allow alerts while RAM is locked** in **Notifications**. Return to **Telegram**, confirm the chat and topic, select **Locked notification details**, then click **Save changes**. To reuse the saved bot, leave its token blank.
+
+| Locked setting | What the Telegram chat receives |
+| --- | --- |
+| Private (default) | RAM Browser · Private notification |
+| Account only | The source, including the window and tab label when available |
+| Full details | The source and available notification preview, including sender and channel when supplied by Discord |
+
+The locked setting applies behind the RAM PIN, during Mac screen lock and while the display is detected as asleep. Full details work independently of local previews. Mac alerts stay private during lock. Everyone who can read the Telegram chat can see what RAM sends, including on other devices. Editing the destination, topic or bot resets the locked choice to Private. Review it again before saving.
 
 ### Test the saved destination while locked
 
-**Test two tabs** in Tab settings is local. To send samples to the saved Telegram chat, enable forwarding, set a PIN, enable alerts while locked and wait for two eligible Discord tabs to load. Open **Privacy → Test Telegram and Lock…** and confirm **Test and Lock**. This sends two samples, locks RAM, then sends two private alerts. Leave RAM locked for at least ten seconds. Telegram may combine a pair into a single message. The test does not post to Discord.
+**Test two tabs** in Tab settings is local. To send samples to the saved Telegram chat, enable forwarding, set a PIN, enable alerts while locked and wait for two eligible Discord tabs to load. Open **Privacy → Test Telegram and Lock…** and confirm **Test and Lock**. This sends two samples, locks RAM, then sends two more using the locked setting. Leave RAM locked for at least ten seconds. Telegram may combine a pair into a single message. The test does not post to Discord.
 
 ### What leaves the Mac
 
-By default, forwarded messages contain only a source label. **Include sender and message preview** also requires local previews. Locked Discord alerts require the local lock preference and omit window labels, names and message text. A recipient can read already delivered messages even after a wipe. Saving a new destination, locking, changing profiles or wiping cancels queued sends. Normal browsing wipes leave the saved integration in profile preferences.
+While unlocked, **Include previews while unlocked** also requires local previews. Locking applies the locked sharing limit to unsent alerts, or clears them when alerts behind the PIN are disabled. Saving a new destination, changing profiles or wiping cancels queued sends. A recipient can still read previously delivered messages. Normal browsing wipes leave the saved integration in profile preferences.
+
+If RAM detects an offline connection or a failure before sending, it can hold an alert in memory and retry for up to five minutes. An unconfirmed request may already have arrived, so RAM avoids replaying it. Quitting discards pending messages.
 
 The main process uses [Telegram’s sendMessage method](https://core.telegram.org/bots/api#sendmessage) over HTTPS through an isolated, in-memory session that follows RAM’s network route. The encrypted profile stores the token. RAM never returns the saved token to the settings page. Nearby notifications can share one text message to respect [Telegram’s rate limits](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this). The pending queue holds up to 100 alerts in memory. A short Telegram rate-limit response can retry once. A blocked route, network failure or expired bot token can prevent delivery. Check the status in **Settings → Telegram**.
 

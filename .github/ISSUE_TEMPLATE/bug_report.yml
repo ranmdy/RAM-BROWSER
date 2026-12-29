@@ -1,0 +1,42 @@
+name: Report a problem
+description: Describe a reproducible browser issue using sample data.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a public report. Leave out credentials, Keychain contents, account names, site data, message text and private screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: RAM Browser version and operating system
+      description: Check Settings → About and include the processor family if known.
+    validations:
+      required: true
+  - type: dropdown
+    id: when
+    attributes:
+      label: When does it happen?
+      options:
+        - During normal use
+        - After quitting and reopening the same build
+        - After an update
+        - After a system restart
+        - After sleep or unlock
+        - Other or unknown
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use generic tab labels and example sites. Include the window layout if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Include how often it happens and any safe workaround.
+    validations:
+      required: true

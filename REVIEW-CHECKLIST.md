@@ -1,8 +1,31 @@
 # RAM Browser review
 
-**0.1.3 · 228 passed · 0 skipped**
+**0.1.6 · 235 passed · 0 skipped**
 
 [Progress](progress.md) · [Engineering report](docs/PROJECT-REPORT.md) · [Unit and integration tests](#unit-and-integration-tests) · [Application tests](#application-tests)
+
+## 0.1.6 detached windows
+
+- The smoke check covered 80 JavaScript files, 17 shell resources, 260 controls and 90 IPC channels. All 161 unit and integration tests passed.
+- In a disposable profile, 0.1.5 saved a detached account at the end of the combined list. Its original window could no longer be identified. All 22 tabs and 20 distinct storage values survived the upgrade. The regular user reported the missing tab returned after opening the 20 Discord tabs. We did not inspect the account or test its authentication.
+- Two consecutive restarts restored 21 tabs in the main window and one separate Discord tab after PIN entry. All 20 test storage values survived. A notification still routed to Window 2, and **Move Tab Back** returned the page to its original window.
+- **Open tab** found a running tab in another window, reopened a closed account with its original test value and selected it again without duplication. The request was rejected behind the PIN.
+- In an earlier suite run the test app exited during the switch to four windows. The same test passed in isolation and again in the final suite. The cause of that exit remains unknown.
+- Installer assembly printed permission warnings. All 658 extracted entries matched the test app, including contents, modes and symbolic links. The app signature and package checksum passed.
+
+## 0.1.5 notification checks
+
+- All 160 unit and integration tests and 74 application tests passed. The smoke check covered 80 JavaScript files, 17 shell resources, 259 controls and 89 IPC channels.
+- Checked the packaged app with a disposable PIN, local Discord fixtures and an intercepted Telegram endpoint. The original private setting stayed redacted. With full locked details selected and local previews disabled, Telegram received the sender and sample message on simulated display sleep and screen lock. Native alerts stayed generic. The RAM inbox omitted the locked message.
+- On macOS, the test process held a system idle sleep assertion and no display sleep assertion. The first check expected a different name for the same assertion. The test now recognizes both names. The test did not put the host Mac to sleep.
+- macOS printed permission warnings during installer assembly. All 658 extracted entries matched the tested bundle, including contents, modes and symbolic links. The package checksum and app signature verified.
+
+## 0.1.4 tab moves
+
+- The smoke check covered 78 JavaScript files, 17 shell resources, 251 control IDs and 89 IPC channels. All 155 unit and integration tests and 74 application tests passed.
+- A local test site kept its running document, unsent draft, history and storage through menu and drag moves. Both windows locked together and rejected a move behind the PIN. A normal restart restored the two tabs after PIN entry and retained the persistent sample sign-in.
+- The 22-tab test used the packaged app with 20 offline Discord sessions and two regular tabs. Moving one account out and dragging it back preserved all 20 running pages. **File → Open 20 Discord Tabs** skipped the detached account. A previous inbox entry reached its new window, and a new alert included the new window number.
+- The installer build printed permission warnings. After extraction, all 657 entries in the app matched the tested bundle, including contents, modes and symbolic links. The signature and package checksum verified.
 
 ## 0.1.3 restart checks
 
@@ -234,6 +257,12 @@ See the [personal update instructions](README.md#update-the-personal-ram-browser
 - [x] U153 · `rescheduling a profile replaces the existing timer`
 - [x] U154 · `startTick emits tick events and stopTick halts them`
 - [x] U155 · `startTick is idempotent (calling twice does not double-fire)`
+- [x] U156 · `one sleep assertion per profile respects battery, power source, locks and disabled alerts`
+- [x] U157 · `actual sleep releases the assertion, wake rechecks delivery, and offline status is explicit`
+- [x] U158 · `locked sharing is private by default and independent from unlocked previews`
+- [x] U159 · `locking redacts pending alerts, preserves opted-in previews and respects revocation`
+- [x] U160 · `offline alerts expire in memory and resume only for the original destination`
+- [x] U161 · `encrypted restore preserves detached groups, active tabs and return windows without duplicate URLs`
 
 ## Application tests
 
@@ -338,6 +367,7 @@ See the [personal update instructions](README.md#update-the-personal-ram-browser
 - [x] A070 · `reaching the PIN limit at locked startup clears saved sign-ins and tabs`
 - [x] A071 · `start page status preference survives restart and stays with its profile`
 - [x] A072 · `unreadable settings block a change of wipe interval, home page or PIN`
+- [x] A074 · `move a live page by menu and drag without losing the session or reloading`
 
 ### [telegram.e2e.js](test/e2e/telegram.e2e.js)
 

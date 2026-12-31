@@ -238,3 +238,88 @@ test('split and merge 20 sessions, route bursts and retain missed alerts',async(
     fs.rmSync(dir,{recursive:true,force:true});
   }
 });
+
+test('restore tab names and inbox after delayed Mac unlock without bypassing the RAM PIN',async()=>{
+  test.skip(!process.env.RAM_DISCORD_EXE,'Requires the packaged Discord workspace');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ram-wake-'));
+  let app;
+  try {
+    app=await electron.launch({
+      executablePath:process.env.RAM_DISCORD_EXE,
+      args:['--use-mock-keychain','--mute-audio','--host-resolver-rules=MAP * ~NOTFOUND'],
+      env:{...process.env,NODE_ENV:'test',RAM_USER_DATA:dir,RAM_REQUIRE_VPN:'0',RAM_PROXY_URL:'',PHANTOM_PROXY_URL:''}
+    });
+    const page=await app.firstWindow();
+    await expect(page.locator('.account-tab')).toHaveCount(20);
+    const owner=await page.evaluate(async()=>(await phantom.discord.workspace()).owner);
+    await app.evaluate(({session},uuid)=>{
+      const store=session.fromPartition('persist:ram-'+uuid+'-default2');
+      store.protocol.handle('https',()=>new Response('<title>Offline fixture</title>',{headers:{'content-type':'text/html'}}));
+    },owner);
+    await page.evaluate(()=>navigateTab([...tabs.values()][1],'https://discord.com/app',false));
+    await expect.poll(()=>page.evaluate(()=>[...tabs.values()][1].title)).toBe('Offline fixture');
+    await page.evaluate(async()=>{
+      const {owner}=await phantom.discord.workspace();
+      await phantom.discord.configure({owner,id:'default',name:'Amber'});
+      await phantom.discord.configure({owner,id:'default2',name:'Indigo'});
+    });
+    const second=page.locator('.account-tab').nth(1);
+    await expect(second.locator('.discord-container')).toHaveText('Indigo');
+    await second.click({button:'right'});
+    const opened=app.waitForEvent('window');
+    await page.click('#ctxMoveWindow');
+    const child=await opened;
+    async function check(visible) {
+      for (const [shell,name,short] of [[page,'Amber','D1'],[child,'Indigo','D2']]) {
+        await expect(shell.locator('.account-tab .discord-container').first()).toHaveText(visible?name:short);
+        await expect(shell.locator('#openInbox')).toBeVisible({visible});
+      }
+    }
+    await check(true);
+    await app.evaluate(({powerMonitor:m})=>{
+      globalThis.idleState='locked';
+      m.getSystemIdleState=()=>globalThis.idleState;
+      m.emit('lock-screen');
+      m.emit('ram-display-sleep',true);
+      m.emit('ram-display-sleep',false);
+      m.emit('unlock-screen');
+    });
+    await check(false);
+    // The system finally updates its answer without another power event.
+    await app.evaluate(()=>{globalThis.idleState='active';});
+    await check(true);
+    expect(await page.evaluate(async()=> (await phantom.pin.set((await phantom.profiles.active()).uuid,'6217')).ok)).toBe(true);
+    await app.evaluate(({powerMonitor:m})=>{
+      globalThis.idleState='locked';
+      m.emit('ram-display-sleep',true);
+      m.emit('lock-screen');
+      m.emit('unlock-screen');
+    });
+    await expect(page.locator('#pinOverlay')).toBeVisible();
+    await page.keyboard.type('6217');
+    await expect(page.locator('#pinOverlay')).toBeHidden();
+    await check(false);
+    await app.evaluate(({powerMonitor:m})=>m.emit('ram-display-sleep',false));
+    await check(false);
+    await app.evaluate(()=>{globalThis.idleState='active';});
+    await check(true);
+    // A later OS unlock must never unlock RAM itself.
+    await app.evaluate(({powerMonitor:m})=>{
+      globalThis.idleState='locked';
+      m.emit('lock-screen');
+      m.emit('unlock-screen');
+      globalThis.idleState='active';
+    });
+    await expect(page.locator('#pinOverlay')).toBeVisible();
+    await page.waitForTimeout(500);
+    await check(false);
+    expect(await page.evaluate(()=>phantom.discord.workspace())).toBeNull();
+    await page.keyboard.type('6217');
+    await check(true);
+    await expect(page.locator('.account-tab')).toHaveCount(19);
+    await expect(child.locator('.account-tab')).toHaveCount(1);
+  } finally {
+    await app?.close();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});

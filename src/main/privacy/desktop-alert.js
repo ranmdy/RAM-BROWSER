@@ -4,6 +4,7 @@ const {app, BrowserWindow, powerMonitor, screen} = require('electron');
 const {pathToFileURL} = require('node:url');
 const path = require('node:path');
 const {resolveStyle, notificationStyle} = require('./alert-styles');
+const {createDesktopLock} = require('./desktop-lock');
 
 // A single transient, non-activating window. It has no browser preload,
 // browsing session or access to profile data. Unlocked previews are
@@ -12,11 +13,14 @@ function createDesktopAlert() {
   // One panel for regular profiles. In the Discord workspace show up to
   // three sources at once, with one audible tone in a simultaneous burst.
   const panels = Array.from({length:3},(_,i)=>createPanel(i));
+  const desktop=createDesktopLock(powerMonitor);
   let lastTone = 0;
   function clear() { for (const panel of panels) panel.clear(); lastTone=0; }
   function watch(onLock) {
-    panels[0].watch(locked=>{clear(); onLock(locked);});
-    powerMonitor.on('suspend',clear);
+    desktop.watch(locked=>{clear(); onLock(locked);});
+  }
+  function available(style) {
+    return process.platform === 'darwin' && style?.illustrated && !desktop.locked();
   }
   function show(request) {
     if (!request.stack) return panels[0].show(request);
@@ -27,13 +31,11 @@ function createDesktopAlert() {
     if (!silent) lastTone=now;
     return panel.show({...request,silent});
   }
-  return {clear,watch,show,available:panels[0].available,locked:panels[0].locked};
+  return {clear,watch,show,available,locked:desktop.locked};
 }
 
 function createPanel(position) {
   let active = null;
-  let screenLocked = false;
-  let displayOff = false;
   let repeat = null;
 
   function clear() {
@@ -41,23 +43,6 @@ function createPanel(position) {
     active = null;
     repeat = null;
     if (old && !old.isDestroyed()) old.destroy();
-  }
-  function watch(onLock) {
-    powerMonitor.on('lock-screen', () => { screenLocked = true; clear(); onLock(true); });
-    powerMonitor.on('unlock-screen', () => { screenLocked = false; onLock(displayOff); });
-    powerMonitor.on('ram-display-sleep', off=>{
-      if (displayOff===off) return;
-      displayOff=off;
-      if (off) clear();
-      onLock(displayOff || screenLocked);
-    });
-    powerMonitor.on('suspend',clear);
-  }
-  function locked() {
-    return displayOff || screenLocked || powerMonitor.getSystemIdleState(60) === 'locked';
-  }
-  function available(style) {
-    return process.platform === 'darwin' && style?.illustrated && !locked();
   }
   function show({style, body, details, focus, failed, silent = false, companion = false}) {
     // Coalesce bursts without cutting off the first chime. A click
@@ -129,6 +114,6 @@ function createPanel(position) {
     }).catch(fail);
     return true;
   }
-  return {clear,available,watch,show,locked,idle:()=>!active};
+  return {clear,show,idle:()=>!active};
 }
 module.exports = {createDesktopAlert};

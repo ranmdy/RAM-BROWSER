@@ -1,6 +1,6 @@
 {
   "name": "ram-browser",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "A desktop browser with isolated sessions and scheduled cleanup.",
   "main": "src/main/index.js",
   "author": "RAM Browser",

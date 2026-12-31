@@ -1,6 +1,6 @@
 # RAM Browser engineering report
 
-**0.1.6 · 19–29 December 2026**
+**0.1.7 · 19–31 December 2026**
 
 [Project status](../progress.md) · [Setup](../README.md) · [User guide](USER-GUIDE.md) · [Verification checklist](../REVIEW-CHECKLIST.md)
 
@@ -8,7 +8,7 @@
 
 RAM Browser now combines everyday browsing and the multi-account workspace in a single Mac application. A fresh workspace opens 20 independent Discord sessions. Each can keep an eligible sign-in, identify its alerts and reuse the same storage after switching layouts. The browser can route its own traffic through CyberGhost and forward selected notifications to Telegram. The local updater can prepare a new build while tabs remain open.
 
-The test Mac now runs the 0.1.6 build with 0.1.5 retained for rollback. The user confirmed that a missing account tab reappeared after reopening the account set. The [earlier unexplained sign-out](https://github.com/ranmdy/RAM-BROWSER/issues/2) and [repeated Keychain prompt](https://github.com/ranmdy/RAM-BROWSER/issues/1) have separate investigations.
+The test Mac now runs the 0.1.7 build with 0.1.6 retained for rollback. The user confirmed that a missing account tab reappeared after reopening the account set. The [earlier unexplained sign-out](https://github.com/ranmdy/RAM-BROWSER/issues/2) and [repeated Keychain prompt](https://github.com/ranmdy/RAM-BROWSER/issues/1) have separate investigations.
 
 ## Starting point and decisions
 
@@ -95,6 +95,14 @@ For a repeatable comparison, use one machine, one test service and server, one t
 The 20 slots belong to four groups of five. Choosing one or four windows changes their arrangement. The main process preserves each logical container and merges workspace windows into a shared saved list. Ordinary secondary windows cannot replace that list. Newly restored background Discord pages start in sequence to ease startup load. Selecting a waiting tab starts it immediately.
 
 Loaded Discord pages keep background timers active while the Mac is awake. A 65-second minimized fixture run exercised all 20 pages. Signed-out measurements on a 16 GiB test Mac favored one window. In the [documented five-sample run](../BROWSER-REVIEW.md#discord-workspace-verification), median summed process memory was 4,385 MiB in one window and 4,918 MiB in four. A separate comparison also favored one window. Calls, attachments and active feeds can change memory use.
+
+### Restoring names and the inbox after wake
+
+The [desktop lock monitor](../src/main/privacy/desktop-lock.js) reconciles system sleep, display sleep, screen lock and the operating system’s idle status. On macOS the unlock event can arrive while that status still indicates a lock. Version 0.1.6 could hide names and the inbox indefinitely after that sequence. The encrypted names remained intact in the test profile.
+
+Version 0.1.7 keeps names hidden during that disagreement and schedules one retry at a time, starting at 150 milliseconds and backing off to three seconds. A fresh lock or sleep cancels the pending check. Confirmed recovery uses the existing workspace refresh, which checks the active profile and PIN before returning labels. This path does not write preferences or recreate tabs.
+
+In the affected 0.1.6 workspace, manually locking RAM and entering the PIN again left the names and inbox missing. The user confirmed that both returned after the normal-quit update and subsequent unlock on 0.1.7. The [regression tests](../REVIEW-CHECKLIST.md#017-wake-recovery) reproduce one event sequence that explains the symptoms. The exact sequence on the original Mac overnight was not recorded.
 
 ### From Discord to the user
 

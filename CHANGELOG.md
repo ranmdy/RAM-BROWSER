@@ -4,6 +4,17 @@
 
 These entries describe personal Apple silicon test builds. Dates reflect local verification. The repository contains source and build instructions. Public signing and notarization remain [open](https://github.com/ranmdy/RAM-BROWSER/issues/7).
 
+## 0.1.7 · 31 December 2026
+
+### Fixed
+
+- On wake, macOS could send an unlock event while still reporting the screen as locked. RAM then kept the default tab codes on screen and hid the inbox. RAM now checks again automatically and restores the saved names and inbox across windows when the Mac and profile are unlocked.
+- A new lock, display sleep or system sleep cancels the pending check. The fix uses the existing saved labels and leaves the tabs and their sign-ins alone.
+
+### Verified
+
+The user confirmed that the names and inbox returned in the regular workspace after upgrading. The packaged test reproduced the failure on 0.1.6 and passed on 0.1.7. The full suite passed 239 tests with no skips. See [issue #29](https://github.com/ranmdy/RAM-BROWSER/issues/29), the [code change](https://github.com/ranmdy/RAM-BROWSER/commit/f13a551263421ae4ce918a540d33443424f9a355) and the [test record](REVIEW-CHECKLIST.md#017-wake-recovery).
+
 ## 0.1.6 · 29 December 2026
 
 ### Fixed

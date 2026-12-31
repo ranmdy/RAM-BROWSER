@@ -102,6 +102,8 @@ The artwork and sound assets ship with the project. To regenerate them, run `nod
 
 ## Using several Discord accounts
 
+RAM hides custom account names and the inbox while locked. Starting in 0.1.7, if macOS still reports a lock during wake, RAM checks again automatically. After unlocking your Mac and entering your RAM PIN if prompted, allow a few seconds for the names to return. You do not need to rename tabs or change your storage settings.
+
 A fresh **RAM Browser** workspace starts with 20 independent sessions in one window. D1–D5, W1–W5, S1–S5 and R1–R5 are four color groups. Even tabs in the same group have separate site storage. Sign in to one account per tab and enable desktop notifications in Discord for each account. Keep those tabs open. **File → Open 20 Discord Tabs** restores missing sessions without duplicating open Discord tabs. Twenty running pages can use substantial memory.
 
 The initial profile keeps eligible sign-ins in the existing workspace folder and enables alerts with unlocked previews. Discord can still expire a session. There is no initial PIN, timer or wipe on quit. To get alerts behind the PIN screen, set a PIN and enable **Allow alerts while RAM is locked**. Panic and full wipes clear the sessions.

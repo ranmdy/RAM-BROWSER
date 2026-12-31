@@ -2,15 +2,15 @@
 
 RAM Browser is a desktop browser for keeping multiple accounts open side by side. The Mac app combines everyday browsing, isolated Discord sessions, optional CyberGhost routing and customizable alerts in one window.
 
-**0.1.6 · Personal test build for Apple silicon · macOS 13 or later**
+**0.1.7 · Personal test build for Apple silicon · macOS 13 or later**
 
 [**Open issues**](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aopen) · [**Fixes**](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aclosed%20label%3Afixes) · [**Done**](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aclosed%20label%3Adone) · [**Milestones**](https://github.com/ranmdy/RAM-BROWSER/milestones) · [**Changelog**](CHANGELOG.md)
 
-**What changed in 0.1.6**
+**What changed in 0.1.7**
 
-Detached tabs now reopen in their own windows after a normal quit. To find an account anywhere in the workspace, choose **Inbox → Tab settings → Account tab → Open tab**. If you last quit on 0.1.5, separate that tab once more to save its window.
+RAM restores custom tab names and the inbox automatically after macOS finishes unlocking. If a RAM PIN is set, unlock the profile as usual. See [issue #29](https://github.com/ranmdy/RAM-BROWSER/issues/29) and the [wake recovery tests](REVIEW-CHECKLIST.md#017-wake-recovery).
 
-The latest verification passed 161 unit and integration tests and 74 application tests. The app is locally signed. Public signing and notarization are still pending. The [Keychain prompt investigation](https://github.com/ranmdy/RAM-BROWSER/issues/1) remains open.
+The latest verification passed 164 unit and integration tests and 75 application tests. The app is locally signed. Public signing and notarization are still pending. The [Keychain prompt investigation](https://github.com/ranmdy/RAM-BROWSER/issues/1) remains open.
 
 [Progress](progress.md) · [User guide](docs/USER-GUIDE.md) · [Engineering report](docs/PROJECT-REPORT.md) · [Test checklist](REVIEW-CHECKLIST.md) · [Original roadmap and audit](BROWSER-REVIEW.md)
 
@@ -44,7 +44,7 @@ After installing the dependencies, build and verify the current package.
 
 ```sh
 npm run installer:mac
-(cd dist/installers && shasum -a 256 -c RAM-Browser-0.1.6-mac-arm64.pkg.sha256)
+(cd dist/installers && shasum -a 256 -c RAM-Browser-0.1.7-mac-arm64.pkg.sha256)
 ```
 
 The installer script builds one RAM Browser app, assembles a script-free Installer package and verifies the extracted app signature and install domain. It writes the versioned `.pkg` and its SHA-256 checksum to `dist/installers/`.

@@ -1,8 +1,8 @@
 # RAM Browser progress
 
-**29 December 2026 · Version 0.1.6 · Personal Mac testing**
+**31 December 2026 · Version 0.1.7 · Personal Mac testing**
 
-Version 0.1.6 installed on the test Mac after a normal quit. The installed build and the retained 0.1.5 rollback copy matched the updater’s recorded signatures. The previously missing account tab returned. The original snapshot saved a combined list, so detach that tab once more on 0.1.6. No personal installer was uploaded.
+Version 0.1.7 installed on the test Mac after a normal quit. The installed build matched the tested signature, and the updater retained the verified 0.1.6 application for rollback. The user confirmed both custom names and the inbox returned after unlocking the regular workspace. The delayed wake sequence was simulated in a separate profile. [Overnight hardware verification](https://github.com/ranmdy/RAM-BROWSER/issues/5) remains open.
 
 [Changelog](CHANGELOG.md) · [Completed work](https://github.com/ranmdy/RAM-BROWSER/issues?q=is%3Aissue%20is%3Aclosed%20label%3Adone) · [Next verification](https://github.com/ranmdy/RAM-BROWSER/milestone/2)
 
@@ -12,7 +12,8 @@ Version 0.1.6 installed on the test Mac after a normal quit. The installed build
 
 | Check | Result | What it establishes |
 | --- | --- | --- |
-| Automated suite | **235 passed** | 161 unit and integration tests plus 74 application tests. The final application run used one worker with no skips. |
+| Automated suite | **239 passed** | 164 unit and integration tests plus 75 application tests. The final application run used one worker with no skips. |
+| 0.1.6 → 0.1.7 | Passed in a disposable workspace | All 20 custom names survived upgrade, delayed Mac unlock and a second restart. A separate test covered the inbox and a detached window behind the RAM PIN. |
 | 0.1.5 → 0.1.6 | Passed in a disposable workspace | All 22 tabs and 20 separate test values survived the upgrade. After separating the account again and switching layouts, RAM restored four standard windows plus a two-tab detached window with the correct selection. |
 | Detached tabs | Passed with simulated accounts | A separate test restored 21 tabs plus one detached tab through two PIN-protected restarts. **Open tab** located a running account in another window and reopened a closed account in its original container. Live account authentication was not checked. |
 | 0.1.4 → 0.1.5 | Passed in a disposable workspace | The extracted package preserved a test bot, 22 tabs and 20 separate site values. Locked Telegram alerts defaulted to Private. New settings survived a restart. |
@@ -36,6 +37,7 @@ Version 0.1.6 installed on the test Mac after a normal quit. The installed build
 | 27 Dec | Added [single-tab moves](docs/USER-GUIDE.md#move-a-tab-between-windows), verified the 0.1.4 installer and queued it for normal quit. |
 | 29 Dec | Added [always-on notifications](docs/USER-GUIDE.md#always-on-notifications), independent [locked Telegram details](docs/USER-GUIDE.md#forward-alerts-to-telegram) and bounded offline retries. Verified the 0.1.5 installer and queued it for normal quit. |
 | 29 Dec | Added [detached window restore and individual Discord tab recovery](docs/USER-GUIDE.md#move-a-tab-between-windows). Verified and queued 0.1.6 for normal quit. |
+| 31 Dec | [Fixed missing account names and inbox after wake](https://github.com/ranmdy/RAM-BROWSER/issues/29). Installed 0.1.7 and confirmed recovery in the regular workspace. [Test evidence](REVIEW-CHECKLIST.md#017-wake-recovery) · [Review milestone](https://github.com/ranmdy/RAM-BROWSER/milestone/3) |
 
 ## What remains open
 

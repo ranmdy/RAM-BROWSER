@@ -1,8 +1,31 @@
 # RAM Browser review
 
-**0.1.6 · 235 passed · 0 skipped**
+**0.1.7 · 239 passed · 0 skipped**
 
 [Progress](progress.md) · [Engineering report](docs/PROJECT-REPORT.md) · [Unit and integration tests](#unit-and-integration-tests) · [Application tests](#application-tests)
+
+## 0.1.7 wake recovery
+
+[Issue #29](https://github.com/ranmdy/RAM-BROWSER/issues/29) · [Implementation](https://github.com/ranmdy/RAM-BROWSER/commit/f13a551263421ae4ce918a540d33443424f9a355) · [Engineering notes](docs/PROJECT-REPORT.md#restoring-names-and-the-inbox-after-wake)
+
+| Check | Evidence |
+| --- | --- |
+| 0.1.6 baseline | A disposable profile retained its saved name while the tab showed D1 and the inbox disappeared. The simulated unlock event arrived before the OS status changed. No second event followed. |
+| [Lock monitor tests U162–U164](test/desktop-lock.test.js) | Repeated reads shared one retry. An uncertain Mac status kept the workspace hidden. A new screen lock or suspend cancelled pending recovery. Both display and screen had to be ready before recovery. |
+| [Packaged regression A075](test/e2e/discord-inbox.e2e.js) | The corrected offline fixture failed on 0.1.6 and passed on 0.1.7. Names and inbox returned in the main and detached windows. Unlocking macOS alone left the RAM PIN in force. The windows retained 19 and 1 Discord tabs respectively. |
+| Upgrade and restart | A disposable PIN-protected profile retained 20 of 20 test labels from 0.1.6 to 0.1.7. The same tabs recovered after a delayed unlock. All labels survived a second normal restart. |
+| Installed workspace | Verified the installed signature against the tested app and checked the retained 0.1.6 rollback copy. After entering the PIN, the user confirmed the names and inbox returned. |
+| Full suite | 164 unit and integration tests and 75 application tests passed with zero skips. The application tests used one worker. The smoke check covered 82 JavaScript files, 17 shell resources, 260 controls and 90 IPC channels. |
+| Pre-push checks | Repeated the smoke check, all 164 unit and integration tests and the packaged wake regression. All passed. Reruns are counted once in the total. |
+
+The first version of the regression fixture could not locate the detached test page. Serving the page locally made the lock timing reproducible. Power events were simulated without putting the host Mac to sleep. [Issue #5](https://github.com/ranmdy/RAM-BROWSER/issues/5) tracks overnight and physical power checks.
+
+To repeat the focused checks, first prepare the packaged app and set the `app` variable as shown in [Reproduce the automated pass](#reproduce-the-automated-pass).
+
+```sh
+node --test test/desktop-lock.test.js
+RAM_DISCORD_EXE="$app/Contents/MacOS/RAM Browser" RAM_TEST_ENGINE=1 npm run test:e2e -- --workers=1 --reporter=list discord-inbox.e2e.js -g "restore tab names"
+```
 
 ## 0.1.6 detached windows
 
@@ -263,6 +286,9 @@ See the [personal update instructions](README.md#update-the-personal-ram-browser
 - [x] U159 · `locking redacts pending alerts, preserves opted-in previews and respects revocation`
 - [x] U160 · `offline alerts expire in memory and resume only for the original destination`
 - [x] U161 · `encrypted restore preserves detached groups, active tabs and return windows without duplicate URLs`
+- [x] U162 · `delayed Mac unlock recovers once, even after repeated hidden workspace reads`
+- [x] U163 · `a fresh lock cancels wake recovery until both the screen and the display are ready`
+- [x] U164 · `system resume waits for Mac status and respects a subsequent suspend`
 
 ## Application tests
 
@@ -306,6 +332,7 @@ See the [personal update instructions](README.md#update-the-personal-ram-browser
 ### [discord-inbox.e2e.js](test/e2e/discord-inbox.e2e.js)
 
 - [x] A029 · `split and merge 20 sessions, route bursts and retain missed alerts`
+- [x] A075 · `restore tab names and inbox after delayed Mac unlock without bypassing the RAM PIN`
 
 ### [discord-tabs.e2e.js](test/e2e/discord-tabs.e2e.js)
 
